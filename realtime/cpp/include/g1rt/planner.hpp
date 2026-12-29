@@ -34,6 +34,7 @@ struct GridPlannerConfig {
   double unknown_cost = 2.5;      // cost factor of cells nobody has seen yet
   bool allow_unknown = true;
   double escape_radius = 0.6;     // around the start, tight cells are passable at high cost [m]
+  bool use_astar = true;          // false: Dijkstra on the same clearance-weighted grid
 };
 
 struct PathResult {
@@ -81,6 +82,7 @@ struct LocalPlannerConfig {
   double comfortable = 0.45;      // desired clearance beyond the footprint [m]
 
   double max_vx = 0.6, min_vx = -0.3, max_vy = 0.3, max_wz = 0.6;
+  double max_linear = std::numeric_limits<double>::infinity();  // planar command after creep correction [m/s]
   double min_speed = 0.12;        // slower commands are not offered: a walking controller may ignore them [m/s]
   double acc_x = 0.8, acc_y = 0.5, acc_w = 1.5;
   double lag_v = 0.35, lag_w = 0.15;  // first-order response of the walking controller [s]

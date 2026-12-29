@@ -12,12 +12,13 @@ cameras, see `camera_monitor.py`.
 
 When control stops writing commands, the adapter sends zero and the robot's own command timeout stops it. When mapping
 stops, the robot follows the known route for `guidance_timeout`, avoids obstacles meanwhile and then stands still. A
-restarted mapping process takes over goal and map frame from the last guidance, and the map from the last autosave.
+restarted mapping process takes over the frame and ordinary goals. Named destinations require a new order.
 """
 from __future__ import annotations
 
 import gc
 import os
+import secrets
 import sys
 import threading
 import time
@@ -30,7 +31,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from realtime.config import g1
-from realtime.geometry import levelled
+from realtime.geometry import levelled, yaw_of
 from realtime.navigation.navigator import Mode
 from realtime.runtime import contract
 from realtime.safety.supervisor import State
@@ -45,6 +46,10 @@ from .map_server import MapServer
 from .messages import Guidance, Prediction, Report, ScanPacket
 
 WALKING = (500, 501, 801)          # states of the G1 locomotion service that follow velocity commands
+
+
+def _pose_fresh(m: MapServer, now: float) -> bool:
+    return bool(m.packet is not None and m.packet.trusted and now - m.packet.t <= m.cfg.safety.lidar_timeout)
 
 
 @dataclass
@@ -236,6 +241,8 @@ class Control:
         core, r = self.front, self.robot_state
         s = core.snapshot
         return {"index": core.index, "mode": core.nav.mode.value, "safety": core.safety.state.value,
+                "max_speed": core.cfg.navigator.max_speed, "imu_delay": core.cfg.imu_delay,
+                "scan_age_s": None if s is None else round(time.monotonic() - s.t, 3),
                 "reasons": list(core.last_safety.reasons) if core.last_safety else [], "drift_sigma": None if s is None else round(s.drift_sigma, 3),
                 "goal_sigma": round(core.guidance.goal_sigma, 3) if core.guidance else None,
                 "near_field": core.near.status(), "fsm_id": r.fsm_id if r else None, "adapter": self.adapter_status, "events": core.safety.events[-10:],
@@ -403,7 +410,8 @@ class Mapping:
         now = time.monotonic()
         for q in self.inbox.poll():
             self._request(q)
-            self._next_background = 0.0
+            if q.get("do") != "status":
+                self._next_background = 0.0
         if now >= self._next_background:
             self._next_background = now + 0.2
             m.background(now)
@@ -456,19 +464,35 @@ class Mapping:
             if self._writer is not None:
                 self._writer.join()
 
-    def _request(self, q: dict) -> None:
+    def _request(self, q: dict, *, now: float | None = None) -> None:
         plan, what, answer = self.map.planner, q.get("do"), {"ok": True}
         try:
             if what in ("goto", "explore", "find") and self.map.packet is None:
                 raise ValueError("no scan has arrived yet")
             if what == "goto":
-                if not self.map.joined and not q.get("here"):
+                if "frame" in q:
+                    # Check in the mapping loop itself so that re-localisation cannot race the request.
+                    if "revision" in q and q["revision"] != self.map.revision:
+                        raise ValueError("导航任务已变更，之前的请求已失效")
+                    if q.get("here"):
+                        raise ValueError("a saved place cannot use --here")
+                    if not self.map.joined:
+                        raise ValueError("not localised in the stored map yet")
+                    if q["frame"] != self.map.frame:
+                        raise ValueError(f"wrong map frame: requested {q['frame']!r}, current {self.map.frame!r}")
+                    # A stale CLI request must not replace the goal or start after the sensors recover.
+                    if not _pose_fresh(self.map, time.monotonic() if now is None else now):
+                        raise ValueError("stale or untrusted pose for named goal")
+                elif not self.map.joined and not q.get("here"):
                     raise ValueError("the robot has not been recognised in the stored map yet, so its coordinates mean nothing; "
                                      "with --here they are those of the map that is shown now")
                 p, yaw = np.array([float(q["x"]), float(q["y"])]), None if q.get("yaw") is None else float(q["yaw"])
                 if not np.isfinite([*p, yaw or 0.0]).all() or (np.linalg.norm(p - self.map.T_map_body()[:2, 3]) > self.FARTHEST and not self.map.grid.covers(p)):
                     raise ValueError(f"a goal has finite coordinates and is on the map or at most {self.FARTHEST:.0f} m away")
-                answer["goal"] = plan.go_to(p, yaw, str(q.get("label", ""))).id
+                # Inbox.poll reads a batch. Another request can take the remaining time.
+                if "until" in q and time.monotonic() > float(q["until"]):
+                    raise ValueError("navigation request expired")
+                answer["goal"] = plan.go_to(p, yaw, str(q.get("label", "")), place_frame=q.get("frame")).id
             elif what == "explore":
                 answer["goal"] = plan.explore(str(q.get("label", ""))).id
             elif what == "find":
@@ -477,6 +501,9 @@ class Mapping:
                 if self._left is not None:              # the task of a dead process, not taken over yet
                     self._left = replace(self._left, goal=None, phrase="")
                 self.map.cancel(time.monotonic())
+                # Publish before acknowledging. A stalled or exiting mapping loop must
+                # not leave the old route executable until the next background tick.
+                self.guidance.write(self.map.guidance(time.monotonic()).buffer())
             elif what == "save":
                 if not Path(q["path"]).is_absolute():   # this process may run in another directory than the operator
                     raise ValueError("the directory has to be given with its whole path")
@@ -484,15 +511,24 @@ class Mapping:
                 return                                  # `_write_next` will answer
             elif what == "status":
                 answer.update(self.status())
+                if q.get("with_path"):
+                    named = plan.goal is not None and plan.goal.place_frame is not None
+                    answer.update(named_goal=plan.goal.label if named else "", named_path=[])
+                    if named and plan.path is not None:
+                        answer["named_path"] = plan.path.round(3).tolist()
             else:
                 answer = {"ok": False, "error": f"unknown request {what!r}"}
+            if what in ("goto", "explore", "find"):
+                self.map.revision = secrets.token_hex(8)
         except (KeyError, TypeError, ValueError, OSError) as e:
             answer = {"ok": False, "error": f"{type(e).__name__}: {e}"}
         self.inbox.reply(q, answer)
 
     def status(self) -> dict:
         m = self.map
-        pose = None if m.packet is None else [round(float(v), 3) for v in m.T_map_body()[:3, 3]]
+        body = None if m.packet is None else m.T_map_body()
+        fresh = _pose_fresh(m, time.monotonic())
+        pose = None if body is None else [round(float(v), 3) for v in body[:3, 3]]
         seen = {} if m.semantics is None else {"things": len(m.things), "pictures": m.semantics.pictures, "answers": m.semantics.answers}
         if self.detector is not None and hasattr(self.detector, "worker"):
             seen["detector"] = self.detector.worker.status()
@@ -502,7 +538,9 @@ class Mapping:
             seen["cameras"] = m.monitor.status()
         if m.paths is not None:
             seen["path_model"] = m.paths.model.status()
-        return {**seen, "scans": m.scan_count, "keyframes": len(m.backend.keyframes), "voxels": len(m.color), "colored": m.color.colored(1),
+        return {**seen, "frame": m.frame, "home": m.home, "pose_fresh": fresh, "revision": m.revision,
+                "yaw": None if body is None else round(float(yaw_of(body)), 4),
+                "scans": m.scan_count, "keyframes": len(m.backend.keyframes), "voxels": len(m.color), "colored": m.color.colored(1),
                 "map_mb": round(m.nbytes / 1e6, 1), "localised": m.joined, "position": pose, "mode": m.report.mode, "safety": m.report.safety,
                 "waiting_maps": len(m.stored), "autosave": {"age": None if self._saved is None else round(time.monotonic() - self._saved, 1), "error": self._save_error}
                 if self.autosave else None,

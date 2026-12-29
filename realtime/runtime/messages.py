@@ -113,6 +113,7 @@ class Goal:
     position: np.ndarray | None          # map frame, None = still unknown (exploration)
     yaw: float | None = None
     label: str = ""
+    place_frame: str | None = None       # saved standing pose, only reachable over known ground in this frame
 
 
 @dataclass
@@ -135,7 +136,7 @@ class Guidance:
         if self.path is not None:
             arrays["path"] = np.asarray(self.path, float)
         goal = None if g is None else {"id": g.id, "position": None if g.position is None else [float(v) for v in g.position],
-                                       "yaw": None if g.yaw is None else float(g.yaw), "label": g.label}
+                                       "yaw": None if g.yaw is None else float(g.yaw), "label": g.label, "place_frame": g.place_frame}
         return pack({"t": self.t, "goal": goal, "exhausted": bool(self.exhausted), "session": self.session, "localised": bool(self.localised),
                      "map_t": self.map_t, "goal_sigma": self.goal_sigma, "frame": self.frame, "phrase": self.phrase}, arrays)
 
@@ -143,7 +144,8 @@ class Guidance:
     def read(cls, buf: np.ndarray) -> "Guidance":
         m, a = unpack(buf)
         g = m["goal"]
-        goal = None if g is None else Goal(g["id"], None if g["position"] is None else np.array(g["position"]), g["yaw"], g["label"])
+        goal = None if g is None else Goal(g["id"], None if g["position"] is None else np.array(g["position"]),
+                                          g["yaw"], g["label"], g.get("place_frame"))
         return cls(m["t"], a["T"], goal, a.get("path"), m["exhausted"], m["session"], m["localised"], m["map_t"], m["goal_sigma"], m["frame"], m["phrase"])
 
 

@@ -73,6 +73,9 @@ class MapServer:
         self._images: dict[int, deque] = {}
         self.stored: list[StoredMap] = []
         self.frame = self.home = secrets.token_hex(8)
+        # The web client echoes the revision it saw when the operator selected a target.
+        # A later cancellation or a new mapping process must invalidate pending submissions.
+        self.revision = secrets.token_hex(8)
         self.submit = at_once                         # searches of a large map take seconds; a real process gives them to a thread
         self._turn, self._next_search = 0, -np.inf
         self._looking: tuple | None = None            # stored map, running map, begin and answer of the search
@@ -222,6 +225,7 @@ class MapServer:
 
     def cancel(self, now: float) -> None:
         """Drops the goal, and the search that may just be about to set one."""
+        self.revision = secrets.token_hex(8)
         self.planner.cancel()
         if self.search is not None and not self.search.done:
             self.search.cancel(now)
@@ -294,7 +298,7 @@ class MapServer:
                 return
             self._turn += 1
             s = maps[self._turn % len(maps)]
-            self._looking = s, self.backend, now, self.submit(self._look, s, now, *c)
+            self._looking = s, self.backend, now, self.submit(self._look, s, self.packet.t, *c)
         s, running, began, answer = self._looking
         if not answer.done():
             return
@@ -310,6 +314,11 @@ class MapServer:
         elif T is not None:
             with self.lat.span("join"):
                 self.join(s, T @ inv(self.backend.T_map_odom))
+        elif s.T is not None and len(s.evidence) == 1:
+            # One candidate needs a second independent view. The stored-map check
+            # already spaces retries after a conflict; do not add the cost of two
+            # more full searches just because its answer was polled asynchronously.
+            self._next_search = max(began + 1.0, now)
 
     def _look(self, s: StoredMap, now: float, cloud: np.ndarray, T_odom_imu: np.ndarray) -> np.ndarray | None:
         with self.lat.span("recognise"):
@@ -336,14 +345,14 @@ class MapServer:
         self.lat.count("recognised")
 
     def resume(self, g: Guidance, now: float) -> None:
-        """Takes over from a mapping process that has died: same odometry, so its map frame and its task still hold."""
+        """Recover the map frame. Named trips require a fresh submission after a restart."""
         same = [s for s in self.stored if s.frame == g.frame]        # its last autosave, or the map it had been started with
         if same:
             self.join(same[0], g.T_map_odom)
         else:
             self.backend.move(g.T_map_odom)
             self._name_frame(g.frame)
-        self.planner.take_over(g.goal)
+        self.planner.take_over(None if g.goal is not None and g.goal.place_frame is not None else g.goal)
         if g.phrase and self.semantics is not None:
             self.find(g.phrase, now)
 

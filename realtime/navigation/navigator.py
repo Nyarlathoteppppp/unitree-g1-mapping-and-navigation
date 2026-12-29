@@ -7,7 +7,7 @@ route: a loop closure bends the route but never makes the local planner jump.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 import numpy as np
@@ -98,9 +98,9 @@ class GlobalPlanner:
         self._visited: list[np.ndarray] = []
         self._empty_since: float | None = None
 
-    def go_to(self, position, yaw: float | None = None, label: str = "", again: bool = False) -> Goal:
+    def go_to(self, position, yaw: float | None = None, label: str = "", again: bool = False, *, place_frame: str | None = None) -> Goal:
         """`again`: part of a longer task that remembers which frontiers have been tried."""
-        return self._set(Goal(self._next(), np.asarray(position, float)[:2], yaw, label), again)
+        return self._set(Goal(self._next(), np.asarray(position, float)[:2], yaw, label, place_frame), again)
 
     def explore(self, label: str = "", again: bool = False) -> Goal:
         return self._set(Goal(self._next(), None, None, label), again)
@@ -109,7 +109,7 @@ class GlobalPlanner:
         """Turns a running search into a metric goal. Late answers for an older goal are ignored."""
         if self.goal is None or self.goal.id != goal_id:
             return False
-        self._set(Goal(goal_id, np.asarray(position, float)[:2], yaw, self.goal.label))
+        self._set(replace(self.goal, position=np.asarray(position, float)[:2], yaw=yaw))
         return True
 
     def cancel(self) -> None:
@@ -128,7 +128,10 @@ class GlobalPlanner:
 
         g = self.goal
         if g is not None and g.position is not None:
-            self.goal = Goal(g.id, move(g.position), None if g.yaw is None else float(wrap(g.yaw + yaw_of(shift(g.position)))), g.label)
+            self.goal = replace(g, position=move(g.position), yaw=None if g.yaw is None else float(wrap(g.yaw + yaw_of(shift(g.position)))))
+            if g.place_frame is not None:
+                # A corrected standing pose needs the exact new endpoint, even for a sub-0.5 m shift.
+                self.path = None
         self._frontier = None if self._frontier is None else move(self._frontier)
         self._visited = [move(v) for v in self._visited]
         self._last = -np.inf                     # plan again at the next opportunity
@@ -177,13 +180,22 @@ class GlobalPlanner:
             self._empty_since = None
         else:
             target = self.goal.position
-        r = _core.plan_path(g, start, target, c.grid, 1.0)
+        named = self.goal.place_frame is not None
+        if named:
+            # The unknown rim is useful for exploration, but can otherwise detour around a closed corridor.
+            c = replace(c, grid=_variant(c.grid, allow_unknown=False, escape_radius=0.0))
+            x, y = np.floor((start - origin) / grid.cell).astype(int)
+            if not grid.covers(start) or state[y, x] != FREE or esdf[y, x] < c.grid.inscribed:
+                self.path = None
+                return True
+        r = _core.plan_path(g, start, target, c.grid, 0.0 if named else 1.0)
         self.stats.update(plan_ms=r.ms, expanded=r.expanded, cells=state.size)
         new = np.asarray(r.path) if r.ok else None
         if new is not None and self.path is not None and np.linalg.norm(self.path[-1] - new[-1]) < 0.5:
             # Two routes of nearly equal cost must not alternate: keep the old one unless the new one is clearly better.
             old = remaining_path(self.path, start)
-            if old is not None and path_cost(old, state, esdf, origin, grid.cell, c) * (1 - c.path_switch) <= path_cost(new, state, esdf, origin, grid.cell, c):
+            old_cost = np.inf if old is None else path_cost(old, state, esdf, origin, grid.cell, c)
+            if np.isfinite(old_cost) and old_cost * (1 - c.path_switch) <= path_cost(new, state, esdf, origin, grid.cell, c):
                 new = old
         self.path = new
         if not r.ok and self.goal.position is None:
@@ -237,8 +249,8 @@ class DriftObserver:
         return command - self.bias if np.any(command) else command
 
 
-def _variant(config: _core.LocalPlannerConfig, **changes) -> _core.LocalPlannerConfig:
-    out = _core.LocalPlannerConfig()
+def _variant(config, **changes):
+    out = type(config)()
     for k in dir(config):
         if not k.startswith("_"):
             setattr(out, k, changes.get(k, getattr(config, k)))
@@ -306,9 +318,14 @@ class LocalNavigator:
                 self._recovery = self._recovery[0] + passed, self._recovery[1]
             passed = 0.0
         if silent:
+            if self.goal.place_frame is not None:
+                self.mode = Mode.WAITING
             out.mode, out.note = Mode.WAITING, "mapping process is silent"
             return out
         out.global_path = route = self.guidance.path
+        named = self.goal.place_frame is not None
+        if named and (not self.guidance.localised or self.goal.place_frame != self.guidance.frame or route is None or not len(route)):
+            return self._wait_for_place(out)
         T_odom_map = inv(self.guidance.T_map_odom)
         yaw = yaw_of(T_odom_body)
         pose = np.array([*T_odom_body[:2, 3], yaw])
@@ -376,6 +393,9 @@ class LocalNavigator:
             out.note = "path leaves the local map behind"
             return self._supervise(now, out, False, pose[2], near)
         field_ = _core.cost_to_go(_core.Grid(self._only_along(path, state, origin, cell), esdf, cell, origin), sources, cost, c.grid)
+        if named and not (0 <= y < state.shape[0] and 0 <= x < state.shape[1] and np.isfinite(field_[y, x])):
+            # A recent scan can cut the route before the mapping process has sent the next plan.
+            return self._wait_for_place(out)
 
         def clearance_at(p):
             ij = np.floor((p - origin) / cell).astype(int)
@@ -425,6 +445,12 @@ class LocalNavigator:
         out.note, self._blocked_since = "no progress", -np.inf
         return False
 
+    def _wait_for_place(self, out: NavOutput) -> NavOutput:
+        """Keep the goal, without backing up or turning to explore while its route is unavailable."""
+        self._restart()
+        self.mode = Mode.WAITING
+        return NavOutput(np.zeros(3), self.mode, observation_age=out.observation_age, note="waiting for a clear route to the saved place")
+
     def _supervise(self, now: float, out: NavOutput, moves: bool, yaw: float, near: float) -> NavOutput:
         """Waits for what may go away, then steps away or looks around, then gives up with an explicit failure."""
         c = self.cfg
@@ -434,6 +460,8 @@ class LocalNavigator:
                 self.mode = Mode.EXPLORE if self.goal.position is None else Mode.GOTO
             out.mode = self.mode
             return out
+        if self.goal.place_frame is not None:
+            return self._wait_for_place(out)
         if self._blocked_since is None:
             self._blocked_since = now
         if now - self._blocked_since > 0.4:
@@ -535,6 +563,8 @@ def path_cost(path: np.ndarray, state: np.ndarray, esdf: np.ndarray, origin, cel
     if (ij < 0).any() or (ij[:, 0] >= state.shape[1]).any() or (ij[:, 1] >= state.shape[0]).any():
         return float("inf")
     st, d = state[ij[:, 1], ij[:, 0]], esdf[ij[:, 1], ij[:, 0]]
+    if not c.allow_unknown and (st == UNKNOWN).any():
+        return float("inf")
     near_start = q < c.escape_radius
     if ((st >= OBSTACLE) & ~near_start).any() or ((d < c.inscribed * 0.9) & ~near_start).any():
         return float("inf")

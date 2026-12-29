@@ -16,6 +16,10 @@ bash realtime/run.sh <command>
   test [pytest options]     unit tests; tests of missing optional parts are skipped
   sim [scene] [options]     simulated robot, control, mapping and viewer: office | crossing | ledge | corridor
   bench <name> [options]    a module of realtime/benchmarks
+  lidar build|plan ...      offline G1 LiDAR + IMU bag mapping or point-to-point planning (no DDS)
+  lidar station ...         local waypoint page: --start X Y (offline), --observe (pose only), --dispatch (live)
+  lidar locate ...          read-only pose page from a factory ROS 2 bag or a MID-360 SSH stream
+  goto-place FILE NAME      preview a saved goal, --send to submit it to mapping
   adapter [options]         robot adapter, read-only and in shadow mode unless told otherwise ($G1_DDS_PYTHON)
   probe [options]           read-only look at a robot, the first thing to run on a new one ($G1_DDS_PYTHON)
   <anything else>           command of realtime.runtime.app: run, control, mapping, camera, status, arm, disarm, cancel, goto,
@@ -40,7 +44,7 @@ case "$command" in
   build)
     need
     cmake -S "$here/cpp" -B "$build" -DPython_EXECUTABLE="$py" -DCMAKE_BUILD_TYPE=Release
-    cmake --build "$build" --parallel "$(nproc)"
+    cmake --build "$build" --parallel
     cd "$root"; "$py" -c 'from realtime import _core; print("built", _core.__file__)' ;;
   sim-assets)
     [[ -e "$gym" ]] || git clone --filter=blob:none https://github.com/unitreerobotics/unitree_rl_gym "$gym"
@@ -49,6 +53,9 @@ case "$command" in
   test)
     need; cd "$root"
     exec "$py" -m pytest -q -p no:cacheprovider realtime/tests "$@" ;;
+  lidar)
+    need; export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+    exec "$py" -m realtime.navigation.lidar "$@" ;;
   sim)
     need; cd "$root"
     scene="${1:-office}"; [[ $# -gt 0 ]] && shift

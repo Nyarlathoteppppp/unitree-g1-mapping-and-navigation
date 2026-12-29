@@ -179,8 +179,8 @@ def test_the_load_of_the_machine_does_not_change_the_run():
     """The search for a known place is repeated less often when it takes long. In the simulation it takes no time."""
     m = ClosedLoop(room(), RunConfig()).core.map
     m.backend = SimpleNamespace(recent_cloud=lambda: (np.zeros((9, 3)), np.eye(4)), T_map_odom=np.eye(4))
-    m.stored = [SimpleNamespace(look=lambda *a: time.sleep(0.4))]
-    m.packet = SimpleNamespace(trusted=True)
+    m.stored = [SimpleNamespace(look=lambda *a: time.sleep(0.4), T=None)]
+    m.packet = SimpleNamespace(trusted=True, t=5.0)
     m._recognise(5.0)
     assert m._next_search == 6.0
 

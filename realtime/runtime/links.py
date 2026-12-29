@@ -113,7 +113,7 @@ class Inbox:
                 return out
             try:
                 m = json.loads(data)
-                late = time.monotonic() > float(m.pop("until", np.inf))
+                late = time.monotonic() > float(m.get("until", np.inf))
             except (ValueError, TypeError, AttributeError):
                 continue
             if not late or m.get("do") in self.STOPPING:

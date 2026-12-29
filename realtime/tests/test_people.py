@@ -137,6 +137,14 @@ def test_dodges_to_the_side_where_it_is_faster(creep):
     assert r.command[1] * creep > 0 and gap > 0.35
 
 
+@pytest.mark.parametrize("side", [-1, 1])
+def test_leaves_crossing_clear_when_turning_in_place_would_be_hit(side):
+    """A stationary turn is cheap but leaves the robot in the pedestrian's path."""
+    r, gap = meet((0.30, side * 1.4), (0, -side))
+    assert r.feasible and np.isinf(r.time_to_contact)
+    assert gap > 0.35
+
+
 def test_random_starts_are_fair():
     from realtime.benchmarks.closed_loop_batch import SCENES, start_poses
 

@@ -6,6 +6,7 @@
     python -I -m realtime.runtime.app run --camera front.toml --viewer --record LOG  # the same with a live camera
     python -I -m realtime.runtime.app camera front.toml --create                     # describe the connected camera in a file
     python -I -m realtime.runtime.app goto 3.0 1.5        # map coordinates [m]
+    python -I -m realtime.runtime.app goto-place places.json "饮水机"    # preview only unless --send
     python -I -m realtime.runtime.app find "fire extinguisher"    # needs `run --camera ... --detector WEIGHTS`
     python -I -m realtime.runtime.app arm | disarm | cancel | explore [label] | save DIR | status
     python -I -m realtime.runtime.app record LOG | info LOG
@@ -59,6 +60,8 @@ def control(a: argparse.Namespace) -> int:
 
     stop = _stop_event()
     cfg = g1.limit_speed(g1.core_config(), a.max_speed, a.max_turn)
+    if a.imu_delay is not None:
+        cfg.imu_delay = a.imu_delay
     if a.follow_model:
         cfg.navigator.follow_model = FOLLOW_MODEL
     c = Control(cfg, ControlConfig(need_robot=not a.no_robot_state), a.prefix).start()
@@ -341,7 +344,8 @@ def _run(a: argparse.Namespace) -> int:
         mapping_args += [flag, value] if value else []
     mapping_args += ["--camera-size", *map(str, (320, 240) if a.sim else a.camera_size)] + (["--viewer"] if a.viewer else [])
     children = [Child("control", [me, "control", *common] + (["--no-robot-state"] if a.no_robot_state else []) + (["--follow-model"] if a.follow_model else [])
-                      + [x for flag, v in (("--max-speed", a.max_speed), ("--max-turn", a.max_turn)) if v is not None for x in (flag, str(v))], nice=-10), Child("mapping", mapping_args, nice=5)]
+                      + [x for flag, v in (("--max-speed", a.max_speed), ("--max-turn", a.max_turn), ("--imu-delay", a.imu_delay))
+                         if v is not None for x in (flag, str(v))], nice=-10), Child("mapping", mapping_args, nice=5)]
 
     children[1].revive = Revival(mapping_args, a.autosave)
     faults = sorted((float(t), kind, name, float(rest[0]) if rest else 0.0) for kind, name, t, *rest in (f.split(":") for f in a.inject))
@@ -392,6 +396,17 @@ def request(a: argparse.Namespace) -> int:
         to = "control"
     elif a.command == "goto":
         m.update(x=a.x, y=a.y, yaw=a.yaw, here=a.here)
+    elif a.command == "goto-place":
+        from realtime.navigation.places import resolve_place
+
+        try:
+            m = resolve_place(a.file, a.name)
+        except (OSError, ValueError) as e:
+            print(f"goto-place: {e}", file=sys.stderr)
+            return 1
+        if not a.send:
+            print(json.dumps({"preview": True, "request": m}, ensure_ascii=False, indent=1))
+            return 0
     elif a.command == "explore":
         m["label"] = a.label
     elif a.command == "find":
@@ -403,6 +418,15 @@ def request(a: argparse.Namespace) -> int:
             cameras = sorted(p.name[len(a.prefix):-5] for p in Path("/dev/shm").glob(f"{a.prefix}camera_*.sock"))
             answer = {k: ask(k, m, prefix=a.prefix) for k in ("control", "mapping", *cameras)}
         else:
+            if a.command == "goto-place":
+                from realtime.navigation.places import motion_problem
+
+                mapping = ask("mapping", {"do": "status"}, prefix=a.prefix)
+                problem = motion_problem(ask("control", {"do": "status"}, prefix=a.prefix))
+                if problem or not mapping.get("revision"):
+                    print(problem or "地图服务没有返回当前任务版本", file=sys.stderr)
+                    return 1
+                m["revision"] = mapping["revision"]
             answer = ask(to, m, 60.0 if a.command == "save" else 2.0, a.prefix)
     except (OSError, TimeoutError) as e:
         print(f"no answer from the {to} process: {e}", file=sys.stderr)
@@ -426,6 +450,7 @@ def main(argv=None) -> int:
     for p in (r, c):
         p.add_argument("--no-robot-state", action="store_true", help="do not wait for joint and remote data (log replay)")
         p.add_argument("--max-speed", type=float, help="lower the walking speed to this [m/s]")
+        p.add_argument("--imu-delay", type=float, help="measured seconds to subtract from LiDAR IMU timestamps in the front end")
         p.add_argument("--max-turn", type=float, help="lower the turning rate to this [rad/s]")
         p.add_argument("--follow-model", action="store_true",
                        help="let the path model decide between ways that the planner finds equally good; without this its paths are only compared and shown")
@@ -473,6 +498,11 @@ def main(argv=None) -> int:
     g = add("goto", "walk to a point of the map")
     g.add_argument("x", type=float), g.add_argument("y", type=float), g.add_argument("yaw", type=float, nargs="?")
     g.add_argument("--here", action="store_true", help="coordinates of the map that is shown now, though the robot has not been recognised in the stored one")
+    place = add("goto-place", "preview a named standing pose on a saved map")
+    place.allow_abbrev = False
+    place.add_argument("file", type=Path, help="JSON file with frame and places")
+    place.add_argument("name", help="exact name or alias")
+    place.add_argument("--send", action="store_true", help="submit the goal to mapping. An already armed robot may move")
     add("explore", "search without a goal").add_argument("label", nargs="?", default="")
     add("find", "look for a thing and walk to it").add_argument("phrase", help="short English noun phrase")
     add("save", "store the map").add_argument("path")

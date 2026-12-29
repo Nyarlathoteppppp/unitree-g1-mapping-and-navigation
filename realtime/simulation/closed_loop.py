@@ -544,6 +544,7 @@ def main() -> None:
     ap.add_argument("scene", choices=sorted(SCENES))
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max-time", type=float, default=90.0)
+    ap.add_argument("--max-speed", type=float, help="lower the walking speed limit [m/s], as in runtime.app run")
     ap.add_argument("--camera", default="", choices=["", "forward", "factory"])
     ap.add_argument("--depth", action="store_true", help="depth camera that sees the floor in front of the feet")
     ap.add_argument("--camera-error", type=float, nargs=4, default=(), metavar=("DEG", "CM", "MS", "FROM"),
@@ -559,13 +560,20 @@ def main() -> None:
     ap.add_argument("--save", default=None, help="write trace and maps for plotting (.npz)")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
+    try:
+        cfg = g1.limit_speed(g1.core_config(), a.max_speed)
+    except ValueError as error:
+        ap.error(str(error))
     faults = tuple(Fault(p[0], *map(float, p[1:])) for p in (f.split(":") for f in a.fault))
     world = SCENES[a.scene]()
     world.start = tuple(a.start or world.start)
     sim = ClosedLoop(world, RunConfig(a.seed, a.max_time, camera=a.camera, camera_error=tuple(a.camera_error), camera_monitor=a.camera_monitor, depth=a.depth,
                                       explore=a.explore, tour=tuple(map(tuple, a.tour)), self_hits=a.self_hits, legs=not a.no_legs, faults=faults, rearm=a.rearm,
-                                      progress=not a.quiet))
+                                      progress=not a.quiet), config=cfg)
     rep = sim.run()
+    if a.max_speed is not None:
+        rep["command_limit_m_s"] = cfg.navigator.local.max_linear
+        rep["peak_command_m_s"] = max((float(np.hypot(x, y)) for _, x, y, _ in sim.executed), default=0.0)
     print(json.dumps(rep, ensure_ascii=False, default=str))
     print(sim.core.lat.table())
     if a.save:
