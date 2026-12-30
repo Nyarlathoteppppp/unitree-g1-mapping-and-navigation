@@ -526,12 +526,12 @@ class ClosedLoop:
         return found | {
             "scene": self.world.name, "seed": self.run_cfg.seed, "success": bool(ok), "mode": mode.value, "safety": self.core.safety.state.value,
             "time_s": round(self.robot.t, 1), "path_m": round(self.path_length, 2), "goal_distance_m": None if d is None else round(d, 3),
-            "collisions": self.robot.contacts[:6], "fallen": self.robot.fallen,
+            "collisions": list(self.robot.contacts), "fallen": self.robot.fallen,
             "min_clearance_m": round(float(self.min_clearance), 3), "min_pedestrian_gap_m": None if np.isinf(self.min_walker) else round(self.min_walker, 3),
             "mean_speed": round(self.path_length / max(self.robot.t - 3.0, 1e-3), 3),
             "observation_age_ms_p50_p95": [round(float(v) * 1e3) for v in np.percentile(ages, [50, 95])] if len(ages) else None,
-            "odometry": self.odometry_error(), "map_error_cm": self.map_error(), "core": self.core.status(), "timeline": self.timeline[:20],
-            "safety_events": self.core.safety.events[:20], "wall_s": round(self.wall, 1),
+            "odometry": self.odometry_error(), "map_error_cm": self.map_error(), "core": self.core.status(), "timeline": list(self.timeline),
+            "safety_events": list(self.core.safety.events), "wall_s": round(self.wall, 1),
         }
 
 
@@ -544,6 +544,7 @@ def main() -> None:
     ap.add_argument("scene", choices=sorted(SCENES))
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max-time", type=float, default=90.0)
+    ap.add_argument("--max-speed", type=float, help="lower the walking speed limit [m/s], as in runtime.app run")
     ap.add_argument("--camera", default="", choices=["", "forward", "factory"])
     ap.add_argument("--depth", action="store_true", help="depth camera that sees the floor in front of the feet")
     ap.add_argument("--camera-error", type=float, nargs=4, default=(), metavar=("DEG", "CM", "MS", "FROM"),
@@ -559,13 +560,20 @@ def main() -> None:
     ap.add_argument("--save", default=None, help="write trace and maps for plotting (.npz)")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
+    try:
+        cfg = g1.limit_speed(g1.core_config(), a.max_speed)
+    except ValueError as error:
+        ap.error(str(error))
     faults = tuple(Fault(p[0], *map(float, p[1:])) for p in (f.split(":") for f in a.fault))
     world = SCENES[a.scene]()
     world.start = tuple(a.start or world.start)
     sim = ClosedLoop(world, RunConfig(a.seed, a.max_time, camera=a.camera, camera_error=tuple(a.camera_error), camera_monitor=a.camera_monitor, depth=a.depth,
                                       explore=a.explore, tour=tuple(map(tuple, a.tour)), self_hits=a.self_hits, legs=not a.no_legs, faults=faults, rearm=a.rearm,
-                                      progress=not a.quiet))
+                                      progress=not a.quiet), config=cfg)
     rep = sim.run()
+    if a.max_speed is not None:
+        rep["command_limit_m_s"] = cfg.navigator.local.max_linear
+        rep["peak_command_m_s"] = max((float(np.hypot(x, y)) for _, x, y, _ in sim.executed), default=0.0)
     print(json.dumps(rep, ensure_ascii=False, default=str))
     print(sim.core.lat.table())
     if a.save:

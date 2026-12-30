@@ -428,12 +428,34 @@ def test_speed_limits_of_the_first_steps_only_go_down():
     from realtime.config import g1
     c, d = g1.limit_speed(g1.core_config(), 0.2, 0.4), g1.limit_speed(g1.core_config(), 5.0, 5.0)
     ref = g1.core_config()
+    assert np.isinf(ref.navigator.local.max_linear)
+    assert g1.limit_speed(c, 0.25).navigator.local.max_linear == 0.2
     assert (c.navigator.max_speed, c.navigator.max_yaw_rate, c.navigator.local.max_vy) == pytest.approx((0.2, 0.4, 0.2))
     assert (c.safety.max_vx, c.safety.max_vy, c.safety.max_wz, c.safety.degraded_speed) == (0.2, 0.2, 0.4, 0.2)
     assert (d.navigator.max_speed, d.safety.max_vx, d.safety.max_wz) == (ref.navigator.max_speed, ref.safety.max_vx, ref.safety.max_wz)
     for bad in ((0.1, None), (None, 0.0)):
         with pytest.raises(ValueError):
             g1.limit_speed(g1.core_config(), *bad)
+
+
+@pytest.mark.parametrize("bias", [(0., 0., 0.), (-0.025, -0.018, 0.025)])
+def test_planar_limit_applies_to_diagonal_commands_after_drift_correction(bias):
+    from realtime.config import g1
+
+    nav = LocalNavigator(g1.limit_speed(g1.core_config(), 0.25).navigator)
+    nav.drift.bias = np.array(bias)
+    for config in (nav.cfg.local, nav._away, nav._turn):
+        assert config.max_linear == 0.25
+    cfg = nav.cfg.local
+    cfg.creep, cfg.explain = nav.drift.bias, True
+    result = Room().plan((0., 0., 0.), (2., 2.), config=cfg)
+    cmd = nav.drift.correct(result.command)
+    assert result.feasible and cmd[0] > 0 and cmd[1] > 0
+    assert np.hypot(*cmd[:2]) == pytest.approx(0.25)
+    # Every rollout must obey the same limit, including diagonals and reverse motion.
+    commands = np.array([nav.drift.correct(np.asarray(row[:3])) for row in result.table])
+    assert np.linalg.norm(commands[:, :2], axis=1).max() <= 0.25 + 1e-6
+    assert commands[:, 0].min() >= -0.125 - 1e-6
 
 
 @pytest.mark.parametrize("yaw", [0.4, 1.2])

@@ -298,6 +298,7 @@ class SportSink:
         self._cv = threading.Condition()
         self._target: np.ndarray | None = None
         self._expiry = -math.inf
+        self._stop_epoch = 0
         self._zeros = 0
         self._urgent = False
         self._closing = False
@@ -333,6 +334,7 @@ class SportSink:
                 self._begin_stop()
 
     def _begin_stop(self) -> None:
+        self._stop_epoch += 1       # invalidate a selected movement even if drive() resumes immediately
         self._target, self._zeros = None, self.cfg.zero_repeats
         self.limiter.reset()
         self._cv.notify()
@@ -370,16 +372,23 @@ class SportSink:
                     if self.failing:
                         self.limiter.reset()
                 self._urgent = False
-            due = max(due + period, now)
-            self._send(v, now)
+                epoch = self._stop_epoch
+            if self._send(v, now, epoch):
+                due = max(due + period, now)
 
-    def _send(self, v: np.ndarray, decided: float) -> None:
-        t = self._busy_since = time.monotonic()
-        if t - decided > self.cfg.max_send_delay:   # the process was suspended in between
-            v = np.zeros(3)
-            self.limiter.reset()
+    def _send(self, v: np.ndarray, decided: float, epoch: int | None = None) -> bool:
+        values = v.tolist()
+        with self._cv:
+            if epoch is not None and epoch != self._stop_epoch:
+                return False     # stop() already queued its own urgent zeros
+            t = self._busy_since = time.monotonic()
+            if t - decided > self.cfg.max_send_delay:   # the process was suspended in between
+                v = np.zeros(3)
+                values = v.tolist()
+                self.limiter.reset()
+        # The call is now in flight and cannot be revoked. Never block stop() on an RPC.
         try:
-            code = int(self.port.set_velocity(*v.tolist(), self.cfg.duration))
+            code = int(self.port.set_velocity(*values, self.cfg.duration))
         except Exception as e:          # an unknown failure counts as not delivered
             code, self.last_error = -1, f"{type(e).__name__}: {e}"
         self._busy_since = None
@@ -388,6 +397,7 @@ class SportSink:
         self.last_code, self.last_velocity = code, v
         self.in_row = 0 if code == 0 else self.in_row + 1
         self.failures += code != 0
+        return True
 
     def close(self, timeout: float = 1.0) -> bool:
         """Zero velocity, then the thread ends. Returns False when the RPC is stuck; the robot then stops

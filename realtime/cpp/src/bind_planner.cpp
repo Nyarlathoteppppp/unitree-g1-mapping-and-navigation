@@ -51,6 +51,7 @@ void bind_planner(py::module_& m) {
       .def_readwrite("clearance_weight", &GridPlannerConfig::clearance_weight)
       .def_readwrite("unknown_cost", &GridPlannerConfig::unknown_cost)
       .def_readwrite("allow_unknown", &GridPlannerConfig::allow_unknown)
+      .def_readwrite("use_astar", &GridPlannerConfig::use_astar)
       .def_readwrite("escape_radius", &GridPlannerConfig::escape_radius);
 
   py::class_<PathResult>(m, "PathResult")
@@ -120,6 +121,7 @@ void bind_planner(py::module_& m) {
       .def_readwrite("margin", &LocalPlannerConfig::margin)
       .def_readwrite("comfortable", &LocalPlannerConfig::comfortable)
       .def_readwrite("max_vx", &LocalPlannerConfig::max_vx)
+      .def_readwrite("max_linear", &LocalPlannerConfig::max_linear)
       .def_readwrite("min_vx", &LocalPlannerConfig::min_vx)
       .def_readwrite("max_vy", &LocalPlannerConfig::max_vy)
       .def_readwrite("max_wz", &LocalPlannerConfig::max_wz)

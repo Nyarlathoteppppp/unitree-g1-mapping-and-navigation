@@ -67,5 +67,6 @@ map2/weights/
 !/docs/images/office-registration.png
 !/docs/images/office-viewer.png
 !/realtime/visualization/viewer.html
+!/realtime/navigation/station.html
 /realtime/third_party
 /realtime/cpp/build*/

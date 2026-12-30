@@ -62,34 +62,64 @@ class StoredMap:
         self.confirmed = False                       # a second search has given the same answer
         self.evidence: list[tuple[np.ndarray, Consistency]] = []
         self._failed: tuple[float, np.ndarray] | None = None
+        self._last_scan = self._retry_at = -np.inf
+        self._retry_pose: np.ndarray | None = None
 
     @property
     def share(self) -> float:
         """Part of the structure that contradicts the supposed pose, over all places."""
         return sum(k.conflict for _, k in self.evidence) / max(0.5, sum(k.common for _, k in self.evidence))
 
+    def _search(self, cloud, pose):
+        self.searches += 1
+        result = self.backend.relocalize(cloud, pose, check=self._check)
+        self.refused += result.refused
+        return result
+
+    def _agrees(self, previous, pose, found):
+        if previous is None:
+            return False
+        d = inv(previous @ pose) @ found
+        return np.linalg.norm(d[:3, 3]) < self.cfg.agree_distance and rotation_angle(d[:3, :3]) < self.cfg.agree_angle
+
     def look(self, now: float, cloud: np.ndarray, T_odom_imu: np.ndarray) -> np.ndarray | None:
-        """Compares the newest scans with the map. Returns the pose of the odometry frame in this one as soon as it is certain."""
+        """Compare the cloud with the map. `now` is the stamp of its newest scan, not the time of the poll."""
+        if now <= self._last_scan:
+            return None
+        self._last_scan = now
         c, p = self.cfg, T_odom_imu[:3, 3].copy()
         if self._check is None:
             self._check = ConsistencyCheck(self.grid, self.color)
         if not self.confirmed:
             if self._failed is not None and np.linalg.norm(p - self._failed[1]) < c.retry_distance and now - self._failed[0] < c.retry_time:
                 return None
-            self.searches += 1
-            r = self.backend.relocalize(cloud, T_odom_imu, check=self._check)
-            self.refused += r.refused
+            r = self._search(cloud, T_odom_imu)
             if not r.ok:
                 self.forget()
                 self._failed = (now, p)
                 return None
             T, last = r.T_map_imu @ inv(T_odom_imu), self.T
-            d = None if last is None else inv(last @ T_odom_imu) @ r.T_map_imu
-            self.confirmed = d is not None and np.linalg.norm(d[:3, 3]) < c.agree_distance and rotation_angle(d[:3, :3]) < c.agree_angle
+            self.confirmed = self._agrees(last, T_odom_imu, r.T_map_imu)
+            self._retry_at = now + c.retry_time
             self.T, self.evidence = T, [(p, r.place)]
             sure = self.confirmed and r.place.common >= c.at_once_common and self.share <= c.at_once
             return T if sure else None
         if min(np.linalg.norm(p - q) for q, _ in self.evidence) < c.spacing:
+            # A passer-by may have obscured the only place seen. Recheck it without counting
+            # it as a different place. Both fresh searches must also agree with the original.
+            if len(self.evidence) != 1 or now < self._retry_at:
+                return None
+            previous, self._retry_pose = self._retry_pose, None
+            self._retry_at = now + c.retry_time
+            r = self._search(cloud, T_odom_imu)
+            if (not r.ok or r.place.common < c.at_once_common or r.place.conflict > c.at_once * r.place.common
+                    or not self._agrees(self.T, T_odom_imu, r.T_map_imu)):
+                return None
+            T = r.T_map_imu @ inv(T_odom_imu)
+            if self._agrees(previous, T_odom_imu, r.T_map_imu):
+                self.T, self.evidence = T, [(p, r.place)]
+                return T
+            self._retry_pose, self._retry_at = T, now
             return None
         T0 = self.T @ T_odom_imu
         r = self.backend.register(cloud, T0)

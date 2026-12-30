@@ -381,7 +381,7 @@ class MapBackend:
     # ---- several maps -------------------------------------------------------------------------
     def recent_cloud(self, seconds: float = 2.0) -> tuple[np.ndarray, np.ndarray] | None:
         """Cloud accumulated for the open keyframe plus the previous one, in the current IMU frame."""
-        if not self._part_poses:
+        if not self._part_poses or not len(self._parts[-1]):  # no new points to support a second search
             return None
         T = self._part_poses[-1]
         parts = [transform(inv(T) @ P, p) for P, p in zip(self._part_poses, self._parts)]

@@ -2,6 +2,8 @@
 
 # Real-time navigation and offline mapping for the Unitree G1
 
+- **[Navigate a saved map on the G1 (ZH)](docs/realtime/lidar-navigation.md)**. The onboard computer handles LiDAR, IMU, route updates and optional recording. Preview routes and optionally announce the first map match without sending motion commands. A separate page lets an authorized operator select a destination in one click or stop walking and cancel the goal.
+
 - **[Explore our office scan](#office-demo)** — We scanned an office with a G1 EDU and filmed it with a phone. Robbyant’s [LingBot-Map 2.0](https://github.com/Robbyant/lingbot-map-v2) reconstructs the scene from video. The [offline tools](fusion/) place landmarks from the footage on the LiDAR map.
 - **[Run the navigation simulation](#run-it-on-your-computer)** — The [real-time system](realtime/) maps unfamiliar rooms as it plans a route. Localisation, mapping and obstacle avoidance run on four x86 CPU cores without a GPU. An optional camera supplies images for colour and object recognition. The recognition model can run on a separate machine.
 

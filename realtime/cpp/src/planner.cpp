@@ -80,7 +80,8 @@ PathResult plan_path(const GridView& g, const V2& start, const V2& goal, const G
   };
   std::priority_queue<Item> open;
   cost[size_t(s)] = 0;
-  open.push({h(s), s});
+  auto estimate = [&](int i) { return c.use_astar ? h(i) : 0.f; };
+  open.push({estimate(s), s});
   int best = -1;
   float best_h = kInf;
   while (!open.empty()) {
@@ -88,7 +89,7 @@ PathResult plan_path(const GridView& g, const V2& start, const V2& goal, const G
     open.pop();
     const int i = it.i;
     const float gi = cost[size_t(i)];
-    if (it.f > gi + h(i) + 1e-3f) continue;
+    if (it.f > gi + estimate(i) + 1e-3f) continue;
     ++r.expanded;
     const float hi = h(i);
     if (hi < best_h) best_h = hi, best = i;
@@ -106,7 +107,7 @@ PathResult plan_path(const GridView& g, const V2& start, const V2& goal, const G
       if (q < cost[size_t(j)] - 1e-4f) {
         cost[size_t(j)] = q;
         from[size_t(j)] = i;
-        open.push({q + h(j), j});
+        open.push({q + estimate(j), j});
       }
     }
   }
@@ -393,11 +394,13 @@ LocalResult plan_local(const GridView& g, const LocalRequest& q, const LocalPlan
   };
 
   double best_score = 1e18;
+  float best_gap = -kInf;
   std::vector<V3> traj;
   traj.reserve(size_t(steps));
-  for (double vx : vxs)
-    for (double vy : vys)
+  for (double sample_x : vxs)
+    for (double sample_y : vys)
       for (double wz : wzs) {
+        double vx = sample_x, vy = sample_y;
         if (vx < 0 && std::fabs(vy) > 1e-6 && std::fabs(wz) > 0.1) continue;    // stepping back at an angle, but not in a curve
         if (const double v = std::hypot(vx, vy); v > 1e-6 && v < c.min_speed - 1e-6) continue;
         ++best.candidates;
@@ -412,10 +415,22 @@ LocalResult plan_local(const GridView& g, const LocalRequest& q, const LocalPlan
           tx = std::clamp(vx - c.creep.x(), std::min(c.min_vx, 0.0), std::max(c.max_vx, vx)) + c.creep.x();
           ty = std::clamp(vy - c.creep.y(), -c.max_vy, c.max_vy) + c.creep.y();
           tw = std::clamp(wz - c.creep.z(), -c.max_wz, c.max_wz) + c.creep.z();
+          if (std::isfinite(c.max_linear)) {
+            // Limit the corrected command before checking the trajectory. The
+            // caller subtracts creep from the selected velocity before sending.
+            const double xcmd = tx - c.creep.x(), ycmd = ty - c.creep.y();
+            const double speed = std::hypot(xcmd, ycmd);
+            if (speed > c.max_linear) {
+              tx = xcmd * (c.max_linear / speed) + c.creep.x();
+              ty = ycmd * (c.max_linear / speed) + c.creep.y();
+            }
+            vx = tx, vy = ty;
+          }
         }
         double x = q.pose.x(), y = q.pose.y(), yaw = q.pose.z();
         double cvx = q.velocity.x(), cvy = q.velocity.y(), cw = q.velocity.z();
         float min_clear = kInf;
+        float pedestrian_gap = gap;
         double ttc = c.horizon, contact = std::numeric_limits<double>::infinity(), clear_cost = 0, dyn_cost = 0, risk = 0;
         bool hit = false;
         std::fill(met.begin(), met.end(), 0);
@@ -458,6 +473,7 @@ LocalResult plan_local(const GridView& g, const LocalRequest& q, const LocalPlan
             // than being run into while standing.
             const bool standing = hit || std::hypot(cvx, cvy) < 0.05;
             risk += share * std::clamp(1.0 - (t - 1.5) / 3.6, 0.25, 1.0) * (standing ? 0.6 : 1.0);
+            pedestrian_gap = std::min(pedestrian_gap, m);
             if (m < 0.f) contact = std::min(contact, t);
             const double ld = std::clamp((0.6 - double(m)) / 0.6, 0.0, 1.0);
             dyn_cost += ld * ld * c.dt;
@@ -506,7 +522,9 @@ LocalResult plan_local(const GridView& g, const LocalRequest& q, const LocalPlan
                              c.w_lateral * std::fabs(vy) + (vx < 0 ? c.w_backward * (0.3 - vx) : 0.0);
         if (c.explain)
           best.table.push_back({float(vx), float(vy), float(wz), float(score), float(goal_cost), float(heading), float(clear_cost / c.horizon * 2.0), float(miss), min_clear});
-        if (score < best_score) {
+        // First try to clear every tracked person's predicted footprint; then compare progress and comfort.
+        if (pedestrian_gap > best_gap || (pedestrian_gap == best_gap && score < best_score)) {
+          best_gap = pedestrian_gap;
           best_score = score;
           best.feasible = true;
           best.command = V3(vx, vy, wz);

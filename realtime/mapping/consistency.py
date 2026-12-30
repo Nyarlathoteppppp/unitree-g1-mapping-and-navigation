@@ -60,10 +60,20 @@ class ConsistencyCheck:
     def __init__(self, grid: GlobalGrid, color, config: ConsistencyConfig | None = None):
         self.color, self.cfg, self.cell = color, config or ConsistencyConfig(), grid.cell
         self.state, self.esdf, self.origin = grid.snapshot()
+        self._reference = None
+
+    def _unseen(self, xyz: np.ndarray) -> np.ndarray:
+        from scipy.spatial import cKDTree
+
+        if self._reference is None:
+            self._reference = cKDTree(self.color.extract()["xyz"])
+        return ~np.isfinite(self._reference.query(xyz, distance_upper_bound=self.cfg.clear)[0])
 
     def __call__(self, T_map_imu: np.ndarray, cloud_imu: np.ndarray, ground: float) -> Consistency:
         """`ground`: height of the ground in the map at this pose [m]."""
         from scipy.spatial import cKDTree
+
+        from scipy.ndimage import convolve
 
         c = self.cfg
         p = (cloud_imu @ T_map_imu[:3, :3].T + T_map_imu[:3, 3]).astype(np.float32)
@@ -74,6 +84,12 @@ class ConsistencyCheck:
         close = seen & (self.esdf < c.clear + 0.5 * self.cell)
         fits = close & (self.state >= FREE)
         odd = seen & (self.state == FREE) & (self.esdf > c.clear)
+        # FREE describes the ground. A return already recorded at this
+        # height in the stored cloud is not new, even above free ground.
+        if odd.any():
+            ku, inside = self._cells(up[:, :2])
+            compare = up[inside][odd[ku[:, 1], ku[:, 0]]]
+            odd &= self._count(compare[self._unseen(compare), :2]) >= 2
         common, new = float(fits.sum()) * self.cell, float(odd.sum()) * self.cell
         k, inside = self._cells(p[:, :2])
         points = np.zeros(len(p), np.int8)
@@ -84,8 +100,25 @@ class ConsistencyCheck:
         if hit.any():
             ray = up[hit] - eye
             w = eye + ray * (d[hit] / np.linalg.norm(ray, axis=1))[:, None]
-            w = w[~np.isfinite(cKDTree(p).query(w, distance_upper_bound=c.near)[0])]
-            missing = float((self._count(w[:, :2]) >= 2).sum()) * self.cell
+            absent = ~np.isfinite(cKDTree(p).query(w, distance_upper_bound=c.near)[0])
+            w, end = w[absent], up[hit][absent]
+            # Old trails can cross aisles or leave scattered returns. When
+            # the surface beyond is also known, require a line of missing
+            # structure on the map. Never discount rays to a new surface.
+            count = self._count(w[:, :2])
+            cells = (count >= 2) & (self.state != FREE)
+            neighbors = convolve(cells.astype(np.int8), np.ones((3, 3), np.int8), mode="constant")
+            changed = self._count(w[self._unseen(end), :2]) >= 2
+            # Even if returns from a narrow post are isolated in plan view,
+            # rays at different heights can still demonstrate its absence.
+            k, inside = self._cells(w[:, :2])
+            ij = k[:, 1], k[:, 0]
+            low = np.full(cells.shape, np.inf, np.float32)
+            high = np.full(cells.shape, -np.inf, np.float32)
+            np.minimum.at(low, ij, w[inside, 2])
+            np.maximum.at(high, ij, w[inside, 2])
+            supported = (neighbors >= 3) | ((count >= c.min_hits) & (high - low >= c.near))
+            missing = float((changed | (cells & supported)).sum()) * self.cell
         return Consistency(common, new, missing, max(c.allowed, c.allowed_share * common), points)
 
     def _cells(self, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
