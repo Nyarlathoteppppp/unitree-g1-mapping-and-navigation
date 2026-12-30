@@ -8,9 +8,12 @@ import threading
 
 def _speak(iface: str, domain: int) -> int:
     # Only the short-lived child creates a DDS participant and an audio client.
-    from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+    from unitree_sdk2py.core import channel
 
-    ChannelFactoryInitialize(domain, iface)
+    # A system service can own the SDK's fixed trace file. Avoid touching it
+    # or changing system permissions in this short-lived speaker process.
+    channel.ChannelConfigHasInterface = channel.ChannelConfigHasInterface.replace("/tmp/cdds.LOG", os.devnull)
+    channel.ChannelFactoryInitialize(domain, iface)
     from unitree_sdk2py.g1.audio.g1_audio_client import AudioClient
 
     audio = AudioClient()

@@ -117,9 +117,11 @@ class GlobalPlanner:
         self._set(None)
 
     def take_over(self, g: Goal | None) -> None:
-        """Continues the task of a planner that has died. The local half already knows the goal under this number."""
-        self._set(g)
-        self._count = g.id if g is not None else 0
+        """Reserve every old ID even if a named trip must be submitted again."""
+        if g is not None:
+            # The latest control report can be newer than the last guidance.
+            self.count_on(g.id)
+        self._set(None if g is not None and g.place_frame is not None else g)
 
     def follow(self, shift) -> None:
         """The map has been corrected. `shift` takes a map position and returns the correction (4 x 4) of the map around it, so

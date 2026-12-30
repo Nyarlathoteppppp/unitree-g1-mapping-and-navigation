@@ -73,6 +73,7 @@ class FrontEnd:
         self.lio = _core.Lio(self.cfg.lio)
         self.local = _core.LocalMap(self.cfg.local_map)
         self.nav = LocalNavigator(self.cfg.navigator)
+        self.navigation_status = (0, self.nav.mode.value)
         self._sigma: deque = deque()                  # (time, position variance), to tell drift from an old, constant error
         self._ground_offset: float | None = None      # ground height relative to the IMU, world vertical
         self._started = self._usable = None           # times of the first scan and of the last one that gave a pose
@@ -245,6 +246,9 @@ class FrontEnd:
     def commit(self, nav: NavOutput, planned_at: float) -> None:
         """Hands a finished plan to the safety gate. Kept apart from `plan` because planning takes time."""
         self.last_nav, self.last_nav_time = nav, planned_at
+        # The guard reads these on another thread. Publish one complete planner decision.
+        local = self.nav
+        self.navigation_status = (local.goal.id if local.goal else 0, local.mode.value)
 
     def guard(self, now: float, **external) -> SafetyOutput:
         """Safety gate, runs at the command rate. `external`: remote_active, estop, robot_state_age, ..."""
@@ -281,7 +285,7 @@ class FrontEnd:
 
     def report(self, now: float) -> Report:
         n, s = self.last_nav, self.last_safety
-        r = Report(now, self.nav.goal.id if self.nav.goal else 0, self.nav.mode.value, self.nav.replan, self.nav.give_up)
+        r = Report(now, *self.navigation_status, self.nav.replan, self.nav.give_up)
         if n is not None:
             r.command, r.observation_age, r.note, r.local_path = n.command, float(n.observation_age), n.note, n.local_path
         if s is not None:

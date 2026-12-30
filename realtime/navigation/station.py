@@ -63,6 +63,7 @@ class Station:
             raise ValueError("底图没有可显示的栅格")
         self.info = dict(image="data:image/png;base64," + grid_png(self.state[y:y+h, x:x+w]),
                          origin=(self.origin + np.array([x, y]) * self.cell).tolist(), cell=self.cell,
+                         aliases={k: v["label"] for k, v in self.names.items() if k != v["label"]},
                          places=[public_goal(self.names[k]) for k in table], start=start, live=self.live, observe=observe, frame=self.frame)
 
     def ask(self, target, q):
@@ -92,6 +93,10 @@ class Station:
         matched = m["localised"] and m["frame"] == self.frame
         found = matched and m["pose_fresh"] and m["position"] is not None
         voice = self.announce(found)
+        # Before localization the odometry frame may be temporary. Once matched
+        # to a different map, the page can no longer supervise this trip.
+        if m["localised"] and not matched:
+            page = None
         c = self.ask("control", dict(do="status", page=page) if self.live and page else {"do": "status"})
         pose = [*m["position"][:2], m["yaw"]] if found else None
         fsm = c.get("fsm_id")
@@ -113,7 +118,9 @@ class Station:
             return dict(ready=found, pose=pose, mode="已定位 · 只读" if found else "定位数据过期或未通过检查" if matched else "等待匹配底图",
                         message=" · ".join(detail), scans=m["scans"], voice=voice)
         msg = motion_problem(c)
-        if not found:
+        if c.get("watch_timeout") and m["has_goal"]:
+            msg = "操作页失联，运动许可已关闭，旧目标仍在。请先停止导航，确认停稳后再从终端启用"
+        elif not found:
             msg = "定位数据过期或未通过检查" if matched else "尚未定位到点位所属的地图"
         path = m.get("named_path", []) if found else []
         blocked = {
@@ -126,9 +133,14 @@ class Station:
         note = {"waiting": "通路或定位恢复后会自动续走。长时间等待请检查门角与盲区，或取消任务。",
                 "goto": "任务执行中 · 更换目标会重新规划", "arrived": "已进入目标容差范围，请核对实际站位"}.get(
                     c["mode"], "已定位，提交后 G1 可能立即移动")
+        goal_id = m.get("goal_id", 0)
+        # Mapping can already be on a new trip while control still reports the last arrival.
+        if goal_id != c.get("goal_id", 0) or (not goal_id and c["mode"] in ("arrived", "failed")):
+            mode = "正在同步"
+            note = "已收到新目标，等待控制器更新" if m["has_goal"] else "已清除目标，等待控制器更新"
         return dict(ready=not msg, pose=pose, mode=mode if not msg else "暂不可下发",
-                    frame=self.frame, stamp=time.monotonic(), voice=voice, safety=c["safety"],
-                    has_goal=m["has_goal"], scans=m["scans"], blocked=blocked,
+                    frame=m["frame"] if m["localised"] else self.frame, stamp=time.monotonic(), voice=voice, safety=c["safety"],
+                    has_goal=m["has_goal"], goal_id=goal_id, scans=m["scans"], blocked=blocked,
                     message=" · ".join([*detail, msg or note]),
                     name=m.get("named_goal", ""),
                     revision=m["revision"], path=path, length=distance(path))
@@ -190,7 +202,7 @@ class Station:
             deadline = stamp + 1.2
             self.ask("control", dict(do="watch", page=page, page_deadline=deadline))
             answer = self.ask("mapping", dict(q, revision=status["revision"], page_deadline=deadline))
-            return dict(**public_goal(q), path=[], length=None, message=f'已提交目标 #{answer["goal"]}，等待在线规划')
+            return dict(**public_goal(q), goal_id=answer["goal"], path=[], length=None, message=f'已提交目标 #{answer["goal"]}，等待在线规划')
         if self.observe:
             start, state, esdf, origin = self.preview()
         else:

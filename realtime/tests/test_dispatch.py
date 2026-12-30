@@ -14,6 +14,28 @@ from .test_announcement import worker
 from .test_station import live_goal, loopback, site
 
 
+def test_page_on_a_different_localised_map_does_not_renew_the_watch(site):
+    page = site.make("dispatch")
+    page.ask = Mock(wraps=page.ask)
+    m = site.m.map
+    m.frame = "different"
+    with patch.object(type(m), "joined", False):
+        assert page.status("tab")["frame"] == page.frame
+    status = page.status("tab")
+    assert status["frame"] == "different" and not status["ready"] and status["pose"] is None
+    assert page.ask.call_args.args == ("control", {"do": "status"})
+
+
+def test_lost_watch_with_old_goal_calls_for_cancellation_before_arm(site):
+    page = site.make("dispatch")
+    page.command("goto", live_goal(page.status()))
+    site.control.update(watch_timeout=True, safety="ready")
+    status = page.status()
+    assert not status["ready"] and status["has_goal"] and "先停止导航" in status["message"]
+    assert page.stop_navigation()["ok"]
+    assert "旧目标仍在" not in page.status()["message"]
+
+
 def test_only_same_origin_status_post_renews_page_and_watch_precedes_goal(site):
     page = site.make("dispatch")
     page.ask = Mock(wraps=page.ask)

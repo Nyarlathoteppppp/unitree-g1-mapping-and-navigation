@@ -92,6 +92,7 @@ def test_unavailable_thread_does_not_interrupt_matching(worker, monkeypatch):
 
 
 def test_missing_sdk_only_fails_the_child(monkeypatch):
+    monkeypatch.setitem(sys.modules, "unitree_sdk2py.core", None)
     monkeypatch.setitem(sys.modules, "unitree_sdk2py.core.channel", None)
     monkeypatch.setattr(sys, "argv", [announcement.__file__, "lo", "198"])
     with pytest.raises(ModuleNotFoundError):
@@ -101,14 +102,17 @@ def test_missing_sdk_only_fails_the_child(monkeypatch):
 @pytest.mark.parametrize("code,exit_code", [(0, 0), (1001, 1)])
 def test_child_uses_only_local_tts(monkeypatch, code, exit_code):
     calls = Mock()
+    calls.ChannelConfigHasInterface = "<OutputFile>/tmp/cdds.LOG</OutputFile>"
     calls.AudioClient.return_value.TtsMaker.return_value = code
     monkeypatch.setitem(sys.modules, "unitree_sdk2py", None)
+    monkeypatch.setitem(sys.modules, "unitree_sdk2py.core", SimpleNamespace(channel=calls))
     monkeypatch.setitem(sys.modules, "unitree_sdk2py.core.channel", calls)
     monkeypatch.setitem(sys.modules, "unitree_sdk2py.g1.audio.g1_audio_client", calls)
     monkeypatch.setattr(sys, "argv", [announcement.__file__, "lo", "198"])
     with pytest.raises(SystemExit) as result:
         runpy.run_path(announcement.__file__, run_name="__main__")
     assert result.value.code == exit_code
+    assert calls.ChannelConfigHasInterface == f"<OutputFile>{announcement.os.devnull}</OutputFile>"
     assert calls.mock_calls == [
         call.ChannelFactoryInitialize(198, "lo"),
         call.AudioClient(),

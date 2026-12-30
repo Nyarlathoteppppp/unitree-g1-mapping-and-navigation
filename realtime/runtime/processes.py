@@ -295,7 +295,8 @@ class Control:
         now = time.monotonic() if now is None else now
         core, r = self.front, self.robot_state
         s = core.snapshot
-        return {"index": core.index, "mode": core.nav.mode.value, "safety": core.safety.state.value,
+        goal_id, mode = core.navigation_status
+        return {"index": core.index, "goal_id": goal_id, "mode": mode, "safety": core.safety.state.value,
                 "max_speed": core.cfg.navigator.max_speed, "max_turn": core.cfg.navigator.max_yaw_rate,
                 "imu_delay": core.cfg.imu_delay, "leg_odometry": self.ctl.leg_odometry,
                 "scan_age_s": None if s is None else round(now - s.t, 3),
@@ -576,6 +577,7 @@ class Mapping:
                     left = self._left if self.map.packet is None else None
                     pending = left is not None and ((left.goal is not None and left.goal.place_frame is None) or bool(left.phrase))
                     answer.update(has_goal=plan.goal is not None or searching or pending,
+                                  goal_id=plan.goal.id if plan.goal else 0,
                                   path_issue=plan.path_issue if named else "",
                                   named_goal=plan.goal.label if named else "", named_path=[])
                     if named and plan.path is not None:

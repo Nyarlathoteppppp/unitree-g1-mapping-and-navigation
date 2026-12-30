@@ -6,6 +6,7 @@ import pytest
 
 from realtime.config import g1
 from realtime.g1_adapter.motion import MotionGate, Permit
+from realtime.navigation.navigator import Mode, NavOutput
 from realtime.runtime import contract, processes
 from realtime.runtime.messages import Guidance
 
@@ -49,7 +50,21 @@ def tick(monkeypatch):
         c._guard()
         return [replies[id(q)] for q in requests]
 
+    cycle.control = c
     return cycle
+
+
+def test_only_committed_mode_and_id_are_visible_to_other_threads(tick):
+    control = tick.control
+    front = control.front
+    for previous, goal_id, mode in [(0, 31, Mode.ARRIVED), (31, 32, Mode.GOTO), (32, 0, Mode.IDLE)]:
+        front.nav.goal = SimpleNamespace(id=goal_id) if goal_id else None
+        assert control.status()["goal_id"] == front.report(1.).goal_id == previous
+        front.nav.mode = mode
+        front.commit(NavOutput(np.zeros(3), mode), 1.)
+        status, report = control.status(), front.report(1.)
+        assert status["goal_id"] == report.goal_id == goal_id
+        assert status["mode"] == report.mode == mode.value
 
 
 def test_page_lost_without_requests_and_reconnecting_requires_manual_arm(tick):

@@ -66,6 +66,30 @@ def live_goal(status):
     return dict(name="终点", live=True, revision=status["revision"], page="test-tab", stamp=status["stamp"])
 
 
+@pytest.mark.parametrize("previous", ["arrived", "failed"])
+@pytest.mark.parametrize("name", ["工作台", "去终点"])
+def test_new_goal_does_not_inherit_terminal_state_even_at_same_place(site, previous, name):
+    page = site.make("dispatch")
+    assert "去终点" in page.info["aliases"]
+    first = page.command("goto", live_goal(page.status()))
+    site.control.update(mode=previous, goal_id=first["goal_id"])
+    expected = "已到达" if previous == "arrived" else "导航失败"
+    assert page.status()["mode"] == expected
+    new = page.command("goto", dict(live_goal(page.status()), name=name))
+    assert new["goal_id"] > first["goal_id"]
+    for lag in (-1, 1):
+        site.control["goal_id"] = new["goal_id"] + lag
+        status = page.status()
+        assert status["name"] == new["name"] and status["goal_id"] == new["goal_id"]
+        assert status["mode"] == "正在同步" and "目标容差" not in status["message"]
+    site.control["goal_id"] = new["goal_id"]
+    assert page.status()["mode"] == expected
+    page.command("cancel", {"live": True})
+    assert page.status()["goal_id"] == 0 and page.status()["mode"] == "正在同步"
+    site.control.update(mode="idle", goal_id=0)
+    assert page.status()["mode"] == "待命"
+
+
 def test_preview_detours_without_touching_map_or_runtime(site):
     page = site.make("preview")
     assert not page.info["live"] and not page.info["observe"]

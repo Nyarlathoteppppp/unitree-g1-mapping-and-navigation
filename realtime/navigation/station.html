@@ -134,7 +134,7 @@ header{padding:12px 0}.layout{gap:14px}aside{gap:10px}aside .card{padding:14px 1
 const $=id=>document.getElementById(id),canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d'),img=new Image();
 let map,ready=false,start,obstacle=null,pose=null,plan=null,selected='',edit='',busy=false,version=0,revision;
 let scale,ox,oy,drag,changes,allMap=false;
-let pageId,stamp,stopping=false,stopRequired=false;
+let pageId,stamp,stopping=false,stopRequired=false,frameChanged=false;
 const stopHint=$('stopNote').textContent;
 const desk=p=>p.name.includes('前台'),person=p=>p.name.includes('位置')||p.name.includes('工位');
 const fridge=p=>p.name.includes('冰箱');
@@ -174,14 +174,16 @@ function target(p){
     'M12 2C10 6 5 10 5 14a7 7 0 0 0 14 0C19 10 14 6 12 2Z M8 14q0 3 3 3';
   b.innerHTML='<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="'+icon+'"/></svg>';
   text.textContent='去'+p.name;b.setAttribute('aria-label',text.textContent);sub.textContent=fmt([p.x,p.y])+' m · '+angle(p.yaw);
-  text.append(sub);b.append(text);b.onclick=()=>go(p.name);$('targets').append(b);
+  text.append(sub);b.append(text);
+  b.onclick=e=>{if(!map.live||e.detail<=1)go(p.name)};
+  $('targets').append(b);
 }
 function show(result){
   plan=result;
   $('distance').textContent=plan?.length!=null?plan.length.toFixed(2)+' m':'—';
   const startName=$('originChoice').value;
   $('trip').textContent=plan?(map.live||map.tracking?'当前位置':map.observe?'预览时位置':startName&&startName!=='@' ? startName:'起点')+' → '+plan.name:map.tracking&&selected?'当前位置 → '+selected:'等待选择目的地';
-  $('detail').textContent=plan?'目标 ('+fmt([plan.x,plan.y])+') m · '+angle(plan.yaw):'';
+  $('detail').textContent=plan?(plan.goal_id?'任务 #'+plan.goal_id+' · ':'')+'目标 ('+fmt([plan.x,plan.y])+') m · '+angle(plan.yaw):'';
   draw();
 }
 // A lost response can leave the previous goal running. Only a confirmed stop
@@ -206,7 +208,12 @@ async function go(name){
   }
   const order=revision;
   const id=++version;busy=true;selected=name;controls();mode('');
-  if(!map.live)show(null);
+  show(null);
+  if(map.live){
+    $('state').textContent='正在提交';
+    $('message').textContent='等待新任务回执，原任务可能仍在执行。';
+    $('trip').textContent='正在提交 → '+name;
+  }
   feedback(map.live?'正在提交目标…':'正在规划路线…');
   try{
     const r=await api('goto',map.live?{name,live:true,revision:order,page:pageId,stamp}:{name,start,obstacle});
@@ -236,10 +243,11 @@ $('stop').onclick=async()=>{
   try{
     const r=await api('stop',{live:true});
     if(r.ok!==true||r.control!==true||r.mapping!==true)throw Error('未收到完整停控回执。');
-    stopRequired=false;
+    // Stopping cannot make the map pinned by this tab current again.
+    stopRequired=frameChanged;
     $('stopNote').textContent=r.message;
     $('mode').textContent='实机 · 运动已锁定';
-    feedback('请现场确认停稳。下次出发前需在导航终端重新启用。');
+    feedback(frameChanged?'地图已改变，请现场确认停稳后刷新页面。':'请现场确认停稳。下次出发前需在导航终端重新启用。');
   }catch(e){
     $('mode').textContent='实机 · 停止未确认';
     $('stopNote').textContent='停止未确认，请立即用遥控器接管并重试。';
@@ -263,7 +271,18 @@ $('cancel').onclick=async()=>{
   }catch(e){if(id===version)feedback(e.message,true)}
   finally{if(id===version){busy=false;controls()}}
 };
-document.querySelector('form').onsubmit=e=>{e.preventDefault();go($('name').value.trim())};
+$('name').oninput=()=>{$('name').setCustomValidity('')};
+$('go').onclick=e=>{if(map?.live&&e.detail>1)e.preventDefault()};
+document.querySelector('form').onsubmit=e=>{
+  e.preventDefault();
+  const input=$('name'),name=input.value.trim();
+  // A typo is known locally. Do not interrupt the current trip or send an ambiguous request.
+  if(map?.live&&!map.places.some(p=>p.name===name)&&!Object.hasOwn(map.aliases||{},name)){
+    input.setCustomValidity('未找到该地点，请选择已有点位或输入别名。');
+    input.reportValidity();return;
+  }
+  go(name);
+};
 async function status(){
   const id=version;
   try{
@@ -271,12 +290,19 @@ async function status(){
     // The goal may already be moving while its reply is stuck in the tunnel.
     const r=await api('status',map.live&&!stopRequired&&!busy?{page:pageId}:preview?{preview}:null);
     if(!map.observe&&id!==version)return setTimeout(status,0);
-    if((map.live||map.tracking)&&r.frame!==map.frame)throw Error('地图坐标系已变化，请刷新页面');
+    if((map.live||map.tracking)&&r.frame!==map.frame){
+      if(map.live)frameChanged=true;
+      if(map.live&&!stopRequired)requireStop('地图已改变，请停止导航并核对现场。','请先停止导航，再刷新页面。');
+      throw Error('地图坐标系已变化，请刷新页面');
+    }
     if(!stopRequired){revision=r.revision;stamp=r.stamp}
     changes=r.changes;
     const first=!pose&&r.pose;
-    ready=r.ready&&!stopRequired;pose=r.pose;$('state').textContent=r.mode;
-    $('message').textContent=stopRequired?'只读监看中，暂不可提交新目标。':r.message;
+    ready=r.ready&&!stopRequired;pose=r.pose;
+    if(!map.live||!busy){
+      $('state').textContent=r.mode;
+      $('message').textContent=stopRequired?'只读监看中，暂不可提交新目标。':r.message;
+    }
     $('voice').textContent=r.voice||'';$('voice').classList.toggle('error',/失败|超时/.test(r.voice||''));
     if(first)fit();
     if(id===version&&preview&&ready){
@@ -286,20 +312,22 @@ async function status(){
     }
     const dest=map.places.find(p=>p.name===r.name);
     if(!busy&&!stopRequired&&map.live){
-      selected=dest?.name||'';show(dest?{...dest,length:r.length,path:r.path}:null);
+      selected=dest?.name||'';
+      show(dest?{...dest,goal_id:r.goal_id,length:ready?r.length:null,path:ready?r.path:[]}:null);
       $('mode').textContent=ready?'实机 · 点击即出发':'实机 · 暂不可下发';
       if(ready){
         $('stopNote').textContent=stopHint;
         let text='';
         if(dest){
           if(r.blocked)text=r.blocked+'，等待重新规划。';
+          else if(r.mode==='正在同步')text='等待控制器确认新任务。';
           else if(r.mode==='已到达')text='已进入目标范围，请核对站位。';
           else if(r.mode==='等待通行或定位')text='暂缓行走，通行条件恢复后可能续走。';
           else if(r.mode==='导航失败')text='请停止导航并核对现场。';
           else text=r.path?.length?'已更新路线':'已收到目标，正在规划路线…';
         }
         feedback(text,!!r.blocked);
-      }
+      }else feedback(r.has_goal?'请核对现场，当前任务的执行状态未确认。':'',!!r.has_goal);
     }
   }catch(e){
     if(map.live&&id!==version)return setTimeout(status,0);

@@ -135,6 +135,92 @@ test('One click submits the last server stamp and cannot be repeated before fres
   assert.equal(run('ready'),true);
 });
 
+test('A new trip hides the old arrival while its receipt is in flight', async () => {
+  const {node,run,replies,poll}=dispatch();
+  run("map.places.push({name:'B',x:3,y:4})");
+  Object.assign(replies.status,{name:'A',goal_id:7,mode:'已到达',length:0,path:[[1,2]],has_goal:true});
+  await poll();
+  assert.match(node('detail').textContent,/#7/);
+  assert.match(node('feedback').textContent,/核对站位/);
+  let accept;
+  replies.goto=new Promise(resolve=>{accept=resolve});
+  const pending=run("go('B')");
+  await poll();
+  assert.match(node('trip').textContent,/提交.*B/);
+  assert.equal(run('plan'),null);
+  assert.doesNotMatch(node('state').textContent,/已到达/);
+  accept({name:'B',goal_id:8,message:'已提交'});
+  await pending;
+  Object.assign(replies.status,{name:'B',goal_id:8,mode:'正在同步',length:3});
+  await poll();
+  assert.match(node('detail').textContent,/#8/);
+  assert.doesNotMatch(node('feedback').textContent,/核对站位/);
+});
+
+test('Lost pose and reconnection do not retain an old completion or connection alert', async () => {
+  const {node,replies,poll}=dispatch();
+  const arrived={...replies.status,name:'A',has_goal:true,goal_id:1,mode:'已到达',length:0,path:[[1,2]]};
+  replies.status=arrived;
+  await poll();
+  assert.match(node('feedback').textContent,/核对站位/);
+  const stale={...arrived,ready:false,pose:null,mode:'暂不可下发'};
+  replies.status=stale;
+  await poll();
+  assert.doesNotMatch(node('feedback').textContent,/核对站位/);
+  assert.equal(node('distance').textContent,'—');
+  replies.status=new Error('offline');
+  await poll();
+  assert.match(node('feedback').textContent,/现场接管/);
+  replies.status=stale;
+  await poll();
+  assert.doesNotMatch(node('feedback').textContent,/现场接管|核对站位/);
+});
+
+test('A changed map stays read-only and preserves the successful stop receipt until reload', async () => {
+  const {node,requests,replies,poll,go,stop}=dispatch();
+  await poll();
+  const previous=replies.status;
+  replies.status={...previous,frame:'other'};
+  await poll();
+  replies.status=previous;
+  await poll();
+  await go();
+  assert.deepEqual(requests.at(-1),['status',null]);
+  assert.match(node('stopNote').textContent,/地图已改变/);
+  assert.equal(node('go').disabled,true);
+  await stop();
+  for(const frame of ['other','office']){
+    replies.status={...previous,frame};
+    await poll();
+    await go();
+    assert.deepEqual(requests.at(-1),['status',null]);
+    assert.match(node('stopNote').textContent,/运动许可已关闭/);
+    assert.match(node('feedback').textContent,/刷新/);
+    assert.equal(node('go').disabled,true);
+  }
+});
+
+test('Unknown text stays local but a configured alias may dispatch', async () => {
+  const {node,requests,run,poll}=dispatch();
+  await poll();
+  run("map.aliases={lobby:'A'}");
+  const input=node('name'),submit=()=>node('form').onsubmit({preventDefault(){}});
+  input.setCustomValidity=s=>{input.error=s};
+  input.reportValidity=()=>{};
+  input.value='loby';
+  submit();
+  assert.match(input.error,/未找到/);
+  await poll();
+  assert.deepEqual(requests.map(([url])=>url),['status','status']);
+  assert.deepEqual(requests.at(-1)[1],{page:'original'});
+  input.value='lobby';
+  input.oninput();
+  submit();
+  assert.equal(input.error,'');
+  assert.equal(requests.at(-1)[0],'goto');
+  assert.equal(requests.at(-1)[1].name,'lobby');
+});
+
 test('A pending goal is not renewed and its old status cannot re-enable a second click', async () => {
   const {node,requests,replies,poll,go}=dispatch();
   const fresh=replies.status;

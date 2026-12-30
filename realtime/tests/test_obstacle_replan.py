@@ -161,6 +161,20 @@ def test_frame_survives_correction_and_restart_but_named_trip_needs_a_new_order(
     assert update(m, nav, room(), 3.).mode == Mode.GOTO
 
 
+def test_restart_keeps_both_report_and_guidance_numbers_reserved():
+    m = office()
+    g = Guidance.read(m.map.guidance(1.).buffer())
+    for reported in (0, g.goal.id + 3):
+        for previous in (g.goal, replace(g.goal, place_frame=None), None):
+            resumed = MapServer(m.map.cfg)
+            resumed.planner.count_on(reported)
+            resumed.resume(replace(g, goal=previous), 1.2)
+            restored = previous is not None and previous.place_frame is None
+            assert (resumed.planner.goal is not None) == restored
+            next_goal = resumed.planner.go_to([1., 0.], place_frame="office")
+            assert next_goal.id > max(reported, previous.id if previous else 0)
+
+
 def test_corrected_place_does_not_reuse_an_old_route_short_of_the_goal():
     m = office()
     s, nav = m.map, LocalNavigator(m.map.cfg.navigator)

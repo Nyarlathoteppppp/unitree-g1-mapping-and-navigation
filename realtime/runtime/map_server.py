@@ -352,7 +352,7 @@ class MapServer:
         else:
             self.backend.move(g.T_map_odom)
             self._name_frame(g.frame)
-        self.planner.take_over(None if g.goal is not None and g.goal.place_frame is not None else g.goal)
+        self.planner.take_over(g.goal)
         if g.phrase and self.semantics is not None:
             self.find(g.phrase, now)
 
