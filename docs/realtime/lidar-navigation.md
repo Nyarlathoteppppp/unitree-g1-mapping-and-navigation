@@ -7,12 +7,13 @@
 | 启动方式 | 位置来源 | 点选后发生什么 |
 |---|---|---|
 | `lidar station --start X Y` | 手动起点 | 在底图上预览。可放置或移除一个半径 0.4 m 的圆形障碍。 |
-| `lidar locate --bag …` | 原速回放两路历史数据 | 按点击时的位置和雷达观测预览。 |
+| `lidar locate --bag …` | 原速回放两路历史数据 | 按回放中的位置和雷达观测重算路线。 |
 | `lidar locate --stdin` | 机载机通过 SSH 发回两路数据 | 本机只读定位和预览，可选择保存 ROS 2 包。 |
+| `lidar onboard` | 在 G1 机身读取本地 DDS | 底图、匹配、路线重算、可选录包及网页服务全部在机身。只读。 |
 | `lidar station --observe` | Linux 导航进程 | 显示实时位置、FSM 和配置，点击时仅按保存的地图预览。 |
 | `lidar station --dispatch` | Linux 导航进程和独立运动适配器 | 已有运动许可时，确认后会提交真实任务，可能立即走动。 |
 
-前三种可在 Mac 上用。所有页面只监听本机环回地址。`locate` 中，粉红格表示相对底图新增的障碍，薄荷绿表示新观测到的空地，橙色表示落差。路线只反映点选瞬间的栅格。新观测不会写回磁盘底图。断流会撤掉失效位置和路线。
+前三种可在 Mac 上用。所有页面只监听本机环回地址。`locate` 和 `onboard` 中，粉红格表示相对底图新增的障碍，薄荷绿表示新观测到的空地，橙色表示落差。选点后随状态更新重新计算预览。通道被挡时保留选择、清空路线，清障后可再次显示。定位失效或状态请求超时会清除选择，恢复后要重新选点。新观测不会写回磁盘底图。
 
 ## 1　建图并留存一套可重用的地图
 
@@ -58,6 +59,30 @@ bash realtime/run.sh lidar station "$MAP" "$PLACES" --start 0 0 --port 18763
 网页和 `goto-place` 只解析点位名或精确别名。语音识别或模型可以在上游生成已登记的名称，目标坐标和朝向由服务端文件提供。更换点位文件后重启页面服务。`goto-place` 默认只显示解析结果，附加 `--send` 会尝试真实提交。
 
 ## 3　只读定位和原始采集
+
+### 在机身计算，只转发网页
+
+在 G1 开发机上准备 Linux 本机架构的导航核心，以及可导入原厂 SDK 和 CycloneDDS 0.10.x 的订阅环境。可以使用两个 Python 环境。将 `maps/` 整个目录和点位 JSON 放到机身，路径指向机载文件。确认原厂驱动正在发布 MID-360 两路数据，网卡和域与实测对应。
+
+```bash
+# 在机载机的项目根目录
+export MAP=/path/to/maps PLACES=/path/to/places.json
+export G1_DDS_PYTHON=/path/to/dds/bin/python
+bash realtime/run.sh lidar onboard "$MAP" "$PLACES" --iface eth0 --domain 0 \
+  --port 18766 --imu-delay 0.005 --output "$HOME/g1-log/$(date +%Y%m%d-%H%M%S)" --record
+```
+
+如两套依赖在同一环境，可省去 `G1_DDS_PYTHON`。不录原包时去掉 `--record`。每次用新目录，`定位.jsonl` 记定位状态，`diagnostics.log` 记订阅和网页诊断。收到首条原始消息后才创建 `MID360/`。正常退出请按一次 Ctrl+C，等待写包结束。中断 SSH 后核查机身进程及录包，突然断电无法保证收尾。若希望断开操作电脑时仍保持订阅，直接在机载终端启动进程，SSH 仅转发网页。
+
+```bash
+# 在操作员电脑，G1_HOST 是已核验的 SSH 主机
+ssh -N -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes \
+  -L 127.0.0.1:18766:127.0.0.1:18766 "$G1_HOST"
+```
+
+打开[机载只读页](http://127.0.0.1:18766/)。两端使用同一端口，保留请求来源核对。浏览器通过 `GET /api/map` 取得底图图像和站位，通过 `GET /api/status` 取得位置和变化格。选点后页面同源发送 `POST /api/status`，正文为 `{"preview":"前台"}`。服务端在同一份观测快照上推算路径，返回 `preview` 或 `blocked`。每个标签独立选择，关闭网页就停止该标签的路线请求。机身不会产生导航任务、调用运控接口或切换 FSM。网页仍能显示部分私有地图和地点信息。
+
+### 在操作员电脑回放或处理两路原始数据
 
 ```bash
 bash realtime/run.sh lidar locate "$MAP" "$PLACES" --bag "$BAG" --offset 0 --imu-delay 0.005 --port 18765
@@ -118,11 +143,26 @@ bash realtime/run.sh lidar station "$MAP" "$PLACES" --observe --prefix g1check_ 
 - 低速不保证无接触。合成 G1 办公室与横穿压力场景中出现过行人接触、脚踝撞上线槽和跌倒。先清空路线，挪走低矮杂物和线缆，隔离行人，核实操作者能接管。另测实际方向、转向、制动、遥控优先级和断流行为。无人值守和人群穿行尚未验收。
 - 技术支持示例 [unitree_slam_nav](https://github.com/Magicgravel/unitree_slam_nav) 可参考 TF、栅格与 Nav2 分层。G1 的[官方速度接口](https://github.com/unitreerobotics/unitree_sdk2_python/blob/master/unitree_sdk2py/g1/loco/g1_loco_client.py)和[原厂 SLAM 接口仓库](https://github.com/unitreerobotics/unitree_slam)无法证明特定机器已开放全套导航。第三方 [Grove G1](https://github.com/Adyansh04/grove-g1#on-the-real-g1) 展示了存图、重定位、按目标导航的做法。此处使用仓库自己的实时控制链。
 
-## 6　离线回归
+## 6　和 SLAM、Nav2 示例的对应关系
+
+[教学工程](https://github.com/Magicgravel/unitree_slam_nav)里 Go2 的启动示例走在线建图，点选目标交给 Nav2。我们的场景已经有地图，需要先对上原来的坐标系。机身入口载入关键帧与栅格，等定位通过后才允许预览。
+
+宇树另有 [G1 原厂 SLAM 示例](https://github.com/unitreerobotics/unitree_slam/blob/b3fc5ef20b7d931ad238997416199e27d68c8a31/example/src/keyDemo.cpp)。它经 `slam_operate` 保存 PCD、按初始位姿重定位、发送目标及暂停或恢复导航。这里的栅格和关键帧目录不能直接填入示例的 PCD 路径。示例客户端析构时会调用停止节点的函数，不适合用来只读探测。先检查现有发布端，单独核实设备上服务的可用性和地图坐标系。两套系统不要同时下发移动指令。
+
+| 对照项 | 这个项目的做法 |
+|---|---|
+| 地图与坐标 | 导出 5 cm 三值栅格、原点、`map → odom → base_link → scan`、里程计和二维投影扫描，供独立对照。机身匹配仍需整个地图目录 |
+| 规划和局部更新 | 教学配置的 NavFn 选择 Dijkstra，局部控制器是 DWB。这里的网页使用现有 C++ 栅格规划器，默认 A*。可用 `lidar plan --planner dijkstra` 在相同栅格和代价下对比搜索策略。两者都不等同于运行 Nav2 整套导航 |
+| 障碍与运动 | 最新局部观测和保存的底图分层处理。观察页只画路径。完整导航进程还要评估局部速度、制动和可通行空间。未接入 Go2 的速度桥，也未套用其机器人尺寸和速度参数 |
+
+NavFn 的开关含义见[插件说明](https://docs.nav2.org/rolling/configuration_and_development/configuration_guide/planners_plugins/configuring_navfn/)。离线重放估计的 TF 时，避免同时启动另一个发布相同变换的定位器。仅凭二维派生包无法复原原始点云和惯性观测。
+
+## 7　离线回归
 
 ```bash
 realtime/.venv/bin/python -B -m pytest -q -p no:cacheprovider \
-  realtime/tests/test_{station,locate,obstacle_replan,places,nav2_map,nav2_replay,lidar,route_view,people,safety_and_planner,lio,stationary_relocalization,consistency,named_cancel}.py
+  realtime/tests/test_{station,locate,onboard,obstacle_replan,places,nav2_map,nav2_replay,lidar,route_view,people,safety_and_planner,lio,stationary_relocalization,consistency,named_cancel}.py
+node --test realtime/tests/station_observe.cjs
 ```
 
 Linux 另用 `bash realtime/run.sh test` 检查共享内存、进程恢复和可选模块。合成测试使用独立域或内存替身。实际部署和完整传感器行为需要单独验证。

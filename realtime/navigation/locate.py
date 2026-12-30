@@ -27,11 +27,17 @@ TOPICS = {b"C": ("/utlidar/cloud_livox_mid360", "sensor_msgs/msg/PointCloud2"),
           b"I": ("/utlidar/imu_livox_mid360", "sensor_msgs/msg/Imu")}
 
 
-def packets(stream):
+def packets(stream, *, stopping=None):
     """Input from g1_adapter/lidar_stream.py over SSH without a PTY."""
-    while head := stream.read(5):
+    while True:
+        head = stream.read(5)
+        if stopping is not None and stopping():
+            # An operator stop also closes the local DDS subscriber's pipe.
+            raise KeyboardInterrupt
+        if not head:
+            return
         if len(head) != 5:
-            raise ValueError("SSH 数据头不完整")
+            raise ValueError("传感器数据头不完整")
         kind, size = struct.unpack("<cI", head)
         if kind == b"H" and not size:
             continue
@@ -39,7 +45,9 @@ def packets(stream):
             raise ValueError("SSH 输出中混有文本，请用非交互式终端传输二进制数据")
         raw = stream.read(size)
         if len(raw) != size:
-            raise ValueError("SSH 数据中断，最后一条消息不完整")
+            if stopping is not None and stopping():
+                raise KeyboardInterrupt
+            raise ValueError("传感器数据中断，最后一条消息不完整")
         yield kind, raw
 
 
@@ -94,7 +102,7 @@ class Locator(Station):
 
     def __init__(self, source: Path, places: Path, imu_delay: float, playback: bool):
         super().__init__(source, places, None, observe=True)
-        self.info["playback"] = playback
+        self.info.update(playback=playback, tracking=True)
         self.core = RealtimeCore(g1.core_config(imu_delay=imu_delay), stored=str(source))
         self.scans = self.imu = self.dropped = 0
         self.result = None
@@ -157,13 +165,13 @@ class Locator(Station):
     def status(self):
         return self._status(self.result)
 
-    def web_status(self):
-        """Display changes in the same grid used by route previews, off the sensor thread."""
+    def web_status(self, preview=None):
+        """Replan against the same snapshot as the displayed changes, off the sensor thread."""
         result = self.result
-        status = self._status(result)
+        status = dict(self._status(result), frame=self.frame)
         if not status["ready"]:
             return status
-        state, _, origin = self._snapshot(result)
+        state, esdf, origin = self._snapshot(result)
         # snapshot may extend the unknown rim. Register to the original grid in whole cells.
         x, y = np.rint((self.origin - origin) / self.cell).astype(int)
         h, w = self.state.shape
@@ -171,9 +179,20 @@ class Locator(Station):
         changed = now != self.state
         cells = {name: np.flatnonzero(changed & (now == value)).tolist()
                  for name, value in (("free", FREE), ("obstacle", OBSTACLE), ("drop", DROP))}
-        status = self._status(result)
+        plan = {}
+        if preview is not None:
+            q = self.names.get(preview)
+            if q is None:
+                plan["blocked"] = "未找到该地点，请选择已有点位"
+            else:
+                try:
+                    plan["preview"] = self.preview_route(q, status["pose"][:2], state, esdf, origin)
+                except ValueError as e:
+                    plan["blocked"] = str(e)
+        status = dict(self._status(result), frame=self.frame)
         if status["ready"]:
             status["changes"] = dict(origin=self.origin.tolist(), width=w, **cells)
+            status.update(plan)
         return status
 
     def preview(self):
@@ -196,7 +215,7 @@ class Locator(Station):
         if rates is not None and not self.ended and time.monotonic() - rates[0] < 2.0:
             detail.append(f"接收 {rates[1]:.1f} / {rates[2]:.0f} Hz")
         if self.info.get("recording") and not self.ended and (self.scans or self.imu):
-            detail.append("正在本机录包")
+            detail.append("正在机身录包" if self.info.get("onboard") else "正在本机录包")
         if self.dropped:
             detail.append(f"等待 IMU 时跳过 {self.dropped} 帧")
         pose, mode = None, "等待点云和 IMU"
@@ -242,20 +261,32 @@ class Locator(Station):
 def locate(args):
     site = Locator(args.source, args.places, args.imu_delay, args.bag is not None)
     source = recorded(args.bag, args.offset) if args.bag else packets(sys.stdin.buffer)
-    if args.record_bag is not None:
-        if args.record_bag.exists():
-            raise FileExistsError(f"录包目录已存在 · {args.record_bag}")
-        source = capture(source, args.record_bag)
+    serve_feed(site, source, args.port, args.record_bag, sys.stdout, keep_open=True)
+
+
+def serve_feed(site, source, port, record_bag, log, *, keep_open):
+    """Serve until the stream ends or the operator stops it. Return True on an operator stop."""
+    if record_bag is not None:
+        if record_bag.exists():
+            raise FileExistsError(f"录包目录已存在 · {record_bag}")
+        source = capture(source, record_bag)
         site.info["recording"] = True
-    with make_server(site, args.port) as server, ThreadPoolExecutor(max_workers=1) as pool:
+    with make_server(site, port) as server, ThreadPoolExecutor(max_workers=1) as pool:
         site.core.map.submit = pool.submit
-        print(json.dumps(dict(url=f"http://127.0.0.1:{server.server_port}/", playback=site.info["playback"],
-                              recording=bool(args.record_bag), frame=site.frame, imu_delay=args.imu_delay)), flush=True)
+        header = json.dumps(dict(url=f"http://127.0.0.1:{server.server_port}/", playback=site.info["playback"],
+                                 recording=bool(record_bag), frame=site.frame, imu_delay=site.core.cfg.imu_delay))
         web = threading.Thread(target=server.serve_forever, daemon=True)
         web.start()
         try:
+            print(header, file=log, flush=True)
+            if log is not sys.stdout:
+                print(header, flush=True)
             with closing(source):
-                site.run(source, sys.stdout)
-            web.join()  # keep the end-of-stream or failure message visible until Ctrl+C
+                site.run(source, log)
+            if keep_open:
+                web.join()  # keep the end-of-stream or failure message visible until Ctrl+C
         except KeyboardInterrupt:
+            return True
+        finally:
             server.shutdown()
+    return False

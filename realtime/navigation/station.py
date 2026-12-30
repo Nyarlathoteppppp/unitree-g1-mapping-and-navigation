@@ -141,6 +141,10 @@ class Station:
             state, esdf, origin = self.state, self.esdf, self.origin
             if data.get("obstacle") is not None:
                 state, esdf = with_obstacle(state, origin, self.cell, data["obstacle"])
+        return self.preview_route(q, start, state, esdf, origin)
+
+    def preview_route(self, q, start, state, esdf, origin):
+        """Plan on the supplied snapshot. This never submits a task to a navigation runtime."""
         try:
             path = route(state, esdf, origin, self.cell, start, [q["x"], q["y"]])
         except BlockedEndpoint as e:
@@ -155,7 +159,7 @@ class Station:
                 raise ValueError("起点不可站立，请在白色区域内重新选点或移开障碍") from e
             raise ValueError("当前无法到达，目标或通道被挡。请移开障碍或选择其他点位。") from e
         if self.observe:
-            message = "已叠加点击时的雷达观测 · 未下发" if state is not self.state else "按点击时的位置和底图预览 · 未下发"
+            message = "已叠加本帧雷达观测 · 未下发" if state is not self.state else "按点击时的位置和底图预览 · 未下发"
         else:
             message = "已按临时障碍重算路线" if state is not self.state else "已规划 · 未发送运动指令"
         return dict(**public_goal(q), path=path.tolist(), length=distance(path), message=message)
@@ -194,6 +198,9 @@ def make_server(station: Station, port: int):
                     if self.path in ("/api/goto", "/api/cancel"):
                         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
                         return self.respond(200, station.command(self.path[5:], data))
+                    if self.path == "/api/status" and station.info.get("tracking"):
+                        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+                        return self.respond(200, station.web_status(preview=data["preview"]))
                 elif self.path == "/":
                     return self.respond(200, page)
                 elif self.path == "/api/map":

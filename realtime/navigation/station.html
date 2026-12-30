@@ -48,6 +48,7 @@ aside .card{padding:21px}#state{color:var(--teal)}#state.wait{color:#9a520a}
 .place svg{width:42px;height:42px;background:#e8f0ff;color:var(--blue);border-radius:11px;padding:9px}
 .desk svg{color:#006c62;background:#dcf3ed}
 .person svg{color:#7142ae;background:#f1eafe}
+.fridge svg{color:#b65b0c;background:#fff0db}
 .place span{font-size:16px;flex:1}.place small{display:block;font-weight:400;font-size:12px;margin-top:2px}
 .place:after{content:"→";color:var(--muted);font-size:20px}
 .place[aria-pressed=true]{background:#f0f5ff;border-color:var(--blue)}
@@ -58,6 +59,11 @@ form{gap:7px}input{flex:1;width:100%;background:#f7f9fb}
 #trip{margin:12px 0 0;font-weight:650}.actions{margin-top:auto;padding-top:16px}
 #cancel{width:100%;color:#aa3325;background:#fff6f4;border-color:#f3d0cc}
 #cancel:enabled:hover{background:#ffe8e1}#foot{display:block;margin-top:12px}
+@media(min-width:821px) and (max-height:1000px){
+header{padding:12px 0}.layout{gap:14px}aside{gap:10px}aside .card{padding:14px 16px}
+#targets{gap:7px;margin:10px 0}.place{padding:7px 12px;min-height:58px}
+#trip,#message,#feedback,#detail,#foot{margin-top:5px}.actions{padding-top:10px}
+}
 @media(max-width:1000px){main{padding:0 2% 18px}.layout{grid-template-columns:minmax(0,1fr) 316px;gap:12px}.map .row{flex-wrap:wrap}aside .card{padding:16px}}
 @media(max-width:820px){.layout{display:flex;flex-direction:column}aside{display:contents}header{padding:12px 0}h1{font-size:18px;gap:8px}h1 b{font-size:15px}
 #mode{font-size:12px;padding:6px 9px}#stage{min-height:320px;height:45svh;flex:auto}.map .row,.legend{padding:10px 12px}
@@ -109,11 +115,16 @@ const $=id=>document.getElementById(id),canvas=document.querySelector('canvas'),
 let map,ready=false,start,obstacle=null,pose=null,plan=null,selected='',edit='',busy=false,version=0,revision;
 let scale,ox,oy,drag,changes,allMap=false;
 const desk=p=>p.name.includes('前台'),person=p=>p.name.includes('位置')||p.name.includes('工位');
-const color=p=>person(p)?'#7142ae':desk(p)?'#007365':'#245dd9';
+const fridge=p=>p.name.includes('冰箱');
+const color=p=>fridge(p)?'#b65b0c':person(p)?'#7142ae':desk(p)?'#007365':'#245dd9';
 const fmt=p=>p.slice(0,2).map(v=>v.toFixed(3)).join(', ');
 const angle=a=>a==null?'朝向不限':'朝向 '+Math.round(a*180/Math.PI)+'°';
 async function api(url,body){
-  const r=await fetch('/api/'+url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});
+  const options=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'};
+  // A half-open tunnel can otherwise keep the old position on screen indefinitely.
+  if(url==='status')options.signal=AbortSignal.timeout(1200);
+  if(url==='map')options.signal=AbortSignal.timeout(5000);
+  const r=await fetch('/api/'+url,options);
   const data=await r.json();
   if(!r.ok)throw Error(data.error||'请求失败');
   return data;
@@ -132,8 +143,11 @@ function controls(){
 }
 function target(p){
   const b=document.createElement('button'),text=document.createElement('span'),sub=document.createElement('small');
-  b.className=person(p)?'place person':desk(p)?'place desk':'place';b.dataset.name=p.name;
-  const icon=person(p)?'M16 8a4 4 0 1 1-8 0a4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0':desk(p)?'M3 12h18v8H3z M5 12V6h8v6 M3 16h18 M17 9h3 M18.5 9V6':'M12 2C10 6 5 10 5 14a7 7 0 0 0 14 0C19 10 14 6 12 2Z M8 14q0 3 3 3';
+  b.className=fridge(p)?'place fridge':person(p)?'place person':desk(p)?'place desk':'place';b.dataset.name=p.name;
+  const icon=fridge(p)?'M5 4q0-2 2-2h10q2 0 2 2v15q0 2-2 2H7q-2 0-2-2z M5 10h14 M8 6v1 M8 13v3 M8 21v1 M16 21v1':
+    person(p)?'M16 8a4 4 0 1 1-8 0a4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0':
+    desk(p)?'M3 12h18v8H3z M5 12V6h8v6 M3 16h18 M17 9h3 M18.5 9V6':
+    'M12 2C10 6 5 10 5 14a7 7 0 0 0 14 0C19 10 14 6 12 2Z M8 14q0 3 3 3';
   b.innerHTML='<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="'+icon+'"/></svg>';
   text.textContent='去'+p.name;b.setAttribute('aria-label',text.textContent);sub.textContent=fmt([p.x,p.y])+' m · '+angle(p.yaw);
   text.append(sub);b.append(text);b.onclick=()=>go(p.name);$('targets').append(b);
@@ -142,12 +156,17 @@ function show(result){
   plan=result;
   $('distance').textContent=plan?.length!=null?plan.length.toFixed(2)+' m':'—';
   const startName=$('originChoice').value;
-  $('trip').textContent=plan?(map.live?'当前位置':map.observe?'预览时位置':startName&&startName!=='@' ? startName:'起点')+' → '+plan.name:'等待选择目的地';
+  $('trip').textContent=plan?(map.live||map.tracking?'当前位置':map.observe?'预览时位置':startName&&startName!=='@' ? startName:'起点')+' → '+plan.name:map.tracking&&selected?'当前位置 → '+selected:'等待选择目的地';
   $('detail').textContent=plan?'目标 ('+fmt([plan.x,plan.y])+') m · '+angle(plan.yaw):'';
   draw();
 }
 async function go(name){
   if(!ready||busy||!name)return;
+  if(map.tracking){
+    // Selection belongs only to this tab. A status read never submits a goal.
+    ++version;selected=name;show(null);feedback('正在规划路线…');controls();
+    return;
+  }
   const order=revision;
   if(map.live&&!confirm('确认向实机提交目标「'+name+'」？\n已启用运动的 G1 可能立即移动。'))return;
   const id=++version;busy=true;selected=name;controls();mode('');
@@ -166,6 +185,10 @@ async function go(name){
   finally{if(id===version){busy=false;controls()}}
 }
 $('cancel').onclick=async()=>{
+  if(map.tracking){
+    ++version;selected='';show(null);feedback('已清除预览路线');controls();
+    return;
+  }
   const id=++version;busy=true;controls();$('cancel').disabled=true;
   try{
     const r=await api('cancel',{live:map.live});
@@ -178,16 +201,27 @@ document.querySelector('form').onsubmit=e=>{e.preventDefault();go($('name').valu
 async function status(){
   const id=version;
   try{
-    const r=await api('status');
-    if(id!==version)return setTimeout(status,0);
+    const preview=map.tracking&&selected;
+    const r=await api('status',preview?{preview}:null);
+    if(map.tracking&&r.frame!==map.frame)throw Error('地图坐标系已变化，请刷新页面');
+    if(!map.observe&&id!==version)return setTimeout(status,0);
     revision=r.revision;changes=r.changes;
     const first=!pose&&r.pose;
     ready=r.ready;pose=r.pose;$('state').textContent=r.mode;$('message').textContent=r.message;
     if(first)fit();
+    if(id===version&&preview&&ready){
+      if(r.preview)selected=r.preview.name;
+      show(r.preview||null);
+      feedback(r.blocked||r.preview?.message||'等待更新路线',!!r.blocked);
+    }
     const dest=map.places.find(p=>p.name===r.name);
     if(!busy&&map.live){selected=dest?.name||'';show(dest?{...dest,length:r.length,path:r.path}:null)}
-    if(map.observe&&!ready){selected='';show(null)}
-  }catch(e){ready=false;pose=null;changes=null;show(null);$('state').textContent='状态不可用';$('message').textContent=e.message}
+  }catch(e){ready=false;pose=null;changes=null;show(null);$('state').textContent='状态不可用';$('message').textContent=e.name==='TimeoutError'?'状态请求超时，正在重连':e.message}
+  if(map.observe&&!ready){
+    // A preview requested with the old pose can still be in flight after tracking recovers.
+    if(busy){++version;busy=false}
+    selected='';show(null);feedback('');
+  }
   $('state').classList.toggle('wait',!ready);controls();draw();setTimeout(status,200);
 }
 // Project from the lower left map origin to the flipped PNG and then into CSS pixels.
@@ -310,12 +344,12 @@ canvas.onpointerup=e=>{
 async function init(){
   map=await api('map');start=map.start;img.src=map.image;await img.decode();
   const live=map.live;
-  $('mode').textContent=live?'实机 · 需确认':map.playback?'历史回放 · 不下发':map.observe?'只读定位 · 不下发':'离线预览 · 无实机指令';
+  $('mode').textContent=live?'实机 · 需确认':map.playback?'历史回放 · 不下发':map.onboard?'机载定位 · 只读':map.observe?'只读定位 · 不下发':'离线预览 · 无实机指令';
   $('mode').classList.toggle('live',live);$('tools').hidden=live||map.observe;
   $('frame').textContent=map.frame;$('verb').textContent=live?'确认后提交':'点击预览路线';
   $('title').textContent=live?'导航任务':'路线预览';
   $('observedBlock').hidden=$('observedFree').hidden=!('playback' in map);
-  $('foot').textContent=live?'取消只撤销导航目标，不能替代现场急停。':'playback' in map?'彩色格显示雷达观测与底图的差异。路线只反映点击时的情况，再次点选可重算。':map.observe?'位置随雷达更新。路线仅按点击时的位置和底图预览，不含新障碍。':'仅在本地地图上规划。修改起点或临时障碍会重新计算路线。';
+  $('foot').textContent=live?'取消只撤销导航目标，不能替代现场急停。':map.tracking?'选点后随雷达观测重算路线。通道堵塞时等待，恢复通行后重新显示。定位中断后需重新选点。':map.observe?'位置随雷达更新。路线仅按点击时的位置和底图预览，不含新障碍。':'仅在本地地图上规划。修改起点或临时障碍会重新计算路线。';
   $('go').textContent=live?'前往':'预览';$('cancel').textContent=live?'取消导航':'清除路线';
   for(const p of map.places){
     target(p);$('originChoice').add(new Option(p.name,p.name));
@@ -336,6 +370,6 @@ async function init(){
   }
   controls();
 }
-init().catch(e=>{$('mode').textContent='加载失败';$('state').textContent='地图不可用';feedback(e.message,true)});
+init().catch(e=>{$('mode').textContent='加载失败';$('state').textContent='地图不可用';feedback(e.name==='TimeoutError'?'地图请求超时，请检查连接后刷新':e.message,true)});
 </script>
 </html>

@@ -143,6 +143,15 @@ def main(argv=None):
     feed.add_argument("--bag", type=Path, help="rehearse with a ROS 2 factory recording at original speed")
     localize.add_argument("--record-bag", type=Path, help="with --stdin, preserve both raw CDR streams in a new local ROS 2 bag")
     localize.add_argument("--offset", type=float, default=0.0, help="start replay this many seconds into the recording")
+    body = commands.add_parser("onboard", allow_abbrev=False, help="local read-only MID-360 localization and route preview on the G1")
+    body.add_argument("source", type=Path, help="saved maps/ library")
+    body.add_argument("places", type=Path)
+    body.add_argument("--iface", required=True, help="DDS network interface on this computer")
+    body.add_argument("--domain", type=int, default=0)
+    body.add_argument("--imu-delay", type=float, default=g1.IMU_STAMP_DELAY)
+    body.add_argument("--port", type=int, default=18766)
+    body.add_argument("--output", type=Path, required=True, help="new local session directory for logs")
+    body.add_argument("--record", action="store_true", help="also write this session's raw ROS 2 bag under MID360/")
     station = commands.add_parser("station", allow_abbrev=False, help="serve the named waypoint page on loopback")
     station.add_argument("source", type=Path, help="saved maps/ library")
     station.add_argument("places", type=Path)
@@ -162,6 +171,11 @@ def main(argv=None):
             if a.record_bag is not None and not a.stdin:
                 parser.error("--record-bag requires --stdin")
             locate(a)
+            return
+        elif a.command == "onboard":
+            from realtime.navigation.onboard import onboard
+
+            onboard(a)
             return
         elif a.command == "station":
             from realtime.navigation.station import Station, serve

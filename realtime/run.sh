@@ -19,6 +19,7 @@ bash realtime/run.sh <command>
   lidar build|plan ...      offline G1 LiDAR + IMU bag mapping or point-to-point planning (no DDS)
   lidar station ...         local waypoint page: --start X Y (offline), --observe (pose only), --dispatch (live)
   lidar locate ...          read-only pose page from a factory ROS 2 bag or a MID-360 SSH stream
+  lidar onboard ...         run the read-only DDS subscriber, pose page and optional recorder on the G1
   goto-place FILE NAME      preview a saved goal, --send to submit it to mapping
   adapter [options]         robot adapter, read-only and in shadow mode unless told otherwise ($G1_DDS_PYTHON)
   probe [options]           read-only look at a robot, the first thing to run on a new one ($G1_DDS_PYTHON)

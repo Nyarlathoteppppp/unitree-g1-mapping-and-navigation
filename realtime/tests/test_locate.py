@@ -105,6 +105,30 @@ def test_local_preview_tracks_obstacles_and_never_writes_to_map_or_runtime(site,
     assert site.requests == []
 
 
+def test_status_replans_and_shares_the_display_snapshot(site, reader, monkeypatch):
+    calls = []
+    snapshot = reader._snapshot
+    monkeypatch.setattr(reader, "_snapshot", lambda r: calls.append(r) or snapshot(r))
+    reader.result = result(room())
+    direct = reader.web_status(preview="去终点")
+    assert direct["preview"]["name"] == "终点" and not direct["changes"]["obstacle"]
+    reader.result = result(room(.7))
+    detour = reader.web_status(preview="终点")
+    assert detour["changes"]["obstacle"] and detour["preview"]["length"] > direct["preview"]["length"]
+    reader.result = result(room(4.))
+    blocked = reader.web_status(preview="终点")
+    assert blocked["ready"] and "无法到达" in blocked["blocked"] and "preview" not in blocked
+    reader.result = result(room())
+    assert reader.web_status(preview="终点")["preview"] == direct["preview"]
+    assert len(calls) == 4
+    assert "preview" not in reader.web_status()  # another browser tab has no selection
+    assert "未找到" in reader.web_status(preview="不存在")["blocked"]
+    reader.result = result(room(), age=1.)
+    stale = reader.web_status(preview="终点")
+    assert not stale["ready"] and "preview" not in stale and "changes" not in stale
+    assert site.requests == []
+
+
 @pytest.mark.parametrize("stop", ["eof", "error", "interrupt"])
 def test_log_ends_without_a_current_position(reader, stop):
     reader.result = result(room())
