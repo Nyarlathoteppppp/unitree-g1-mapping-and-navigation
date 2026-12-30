@@ -343,3 +343,54 @@ for(const failure of ['rejected','lost response','status lost during submit']){
     assert.deepEqual(requests.at(-1),['stop',{live:true}]);
   });
 }
+
+test('An exercise never advertises sensor frames, even if a fixture contains counters', () => {
+  const {run,node} = viewer();
+  run('map.leg_capture=true;map.exercise=true;renderCapture({legs:{state:"recording",low:{count:54,age:0}}})');
+  assert.equal(node('legState').textContent, '演练 · 不采集');
+  assert.equal(node('lowCount').textContent, '—');
+  assert.equal(node('lfCount').textContent, '—');
+  assert.equal(node('legSession').textContent, '');
+});
+
+test('Show only fresh leg streams, independently of motion permission', () => {
+  const {run,node,context} = viewer();
+  run('map.leg_capture=true;map.session_id="test-abc";');
+  const legs = {state:'recording',events_ok:true,timeline:true,low:{count:12000,age:.03,hz:498.5},
+    lf:{count:10,age:0,hz:49},elapsed:61.2,bytes:20_000_000};
+  context.r={ready:false,legs,pose:[1.12,0,0],fsm_id:802,scan_age_s:.074,max_speed:.2};
+  run('renderCapture(r)');
+  assert.equal(node('legState').textContent, '双路记录中');
+  assert.equal(node('lowHz').textContent, '498.5 Hz');
+  assert.equal(node('lfCount').textContent, '10');
+  assert.match(node('legSummary').textContent, /01:01.*20.0 MB/);
+  assert.equal(node('legSession').textContent, 'test-abc');
+  assert.match(node('frame').textContent,/802.*74 ms/);
+  assert.match(node('caps').textContent, /0.20 m\/s/);
+  legs.low.age=2;
+  run('renderCapture(r)');
+  assert.equal(node('legState').textContent, '单路记录中');
+  assert.equal(node('lowHz').textContent, '已停更');
+  assert.match(node('legNote').textContent, /仅低频/);
+  legs.low.age=0;
+  legs.lf.count=0;
+  legs.events_ok=legs.timeline=false;
+  run('renderCapture(r)');
+  assert.equal(node('lfHz').textContent,'未收到');
+  assert.match(node('legNote').textContent, /仅高频.*时间线未运行.*事件写入失败/);
+});
+
+test('Clear recording indicators on stale, failed or disconnected sessions', async () => {
+  const {run,node,status} = viewer();
+  run('map.leg_capture=true;renderCapture({legs:{state:"stale",low:{count:1,age:0}}})');
+  assert.equal(node('legState').textContent, '数据停更');
+  assert.equal(node('lowHz').textContent, '已停更');
+  run('renderCapture({legs:{state:"error",message:"disk error"}})');
+  assert.equal(node('legState').textContent,'采集异常');
+  assert.equal(node('legNote').textContent,'disk error');
+  await status('offline');
+  assert.equal(node('legState').textContent,'连接中断');
+  assert.equal(node('frame').textContent,'无实时反馈');
+  assert.equal(node('lowCount').textContent,'—');
+  assert.equal(node('caps').hidden,true);
+});

@@ -90,14 +90,107 @@ header{padding:12px 0}.layout{gap:14px}aside{gap:10px}aside .card{padding:14px 1
 #originRow{padding:8px 12px}#originRow select{font-size:16px}#originLabel{display:none}
 .place{padding:8px;gap:7px;min-height:56px}.place svg{width:32px;height:32px;padding:6px}
 .place span{font-size:14px}.place:after,.place small{display:none}.legend{gap:5px 12px;font-size:12px}input{font-size:16px}}
+/* The supervised panel keeps the stop action and the recorder independent. */
+.panel{max-width:1560px;padding:0 clamp(14px,2.4vw,40px) 18px}
+.panel .layout{grid-template-columns:minmax(0,1fr) clamp(365px,32vw,450px);gap:16px}
+.panel header{min-height:76px}
+.panel .card{border-radius:16px}
+.panel aside{gap:12px}
+.panel aside .card{padding:16px 18px}
+.panel #stage{min-height:clamp(415px,62svh,760px)}
+.panel #targets{grid-template-columns:1fr 1fr;gap:9px;margin:12px 0}
+.panel .place{padding:10px;min-height:64px;gap:8px;border-radius:12px}
+.panel .place span{font-size:15px;font-weight:650;line-height:1.35;overflow-wrap:anywhere}
+.panel .place svg{width:34px;height:34px;padding:6px;border-radius:10px;flex-shrink:0}
+.panel .place small,.panel .place:after{display:none}
+.panel .place[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--blue)}
+.panel #state{font-size:18px;line-height:1.3}
+.panel #frame,.panel #mapPose{font:500 12px/1.4 system-ui;font-variant-numeric:tabular-nums;color:#4e6579}
+.panel #message{font-size:14px}
+.panel #travel{flex:0 1 auto}
+.panel #trip{margin-top:4px}.panel #distance{font-size:24px}
+.panel #feedback:empty,.panel #detail:empty{display:none}
+.panel #foot{padding-top:8px;border-top:1px solid #eaf0f4;line-height:1.45}
+.panel #caps{font-size:12px;font-weight:600;color:#395a76;background:#edf3f9;padding:4px 8px;border-radius:7px}
+.panel #mapTitle{display:flex;align-items:center;gap:8px}
+.panel #mapTitle svg{width:21px;color:var(--teal)}
+.panel #stop{background:#bd1d30;border-radius:12px;min-width:178px;font-weight:700}
+.panel #stop:enabled:hover{background:#9a1422}
+.panel #stopNote{font-weight:500;max-width:375px}
+.panel #legs{display:flex;flex-direction:column;gap:10px;overflow-wrap:anywhere}
+#legs h2{display:flex;align-items:center;gap:8px}
+#legs h2 svg{color:#166058;width:20px}
+#legState{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:650;color:#845000;
+ background:#fff4db;padding:4px 9px;border-radius:7px}
+#legState:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}
+#legState[data-kind=ok]{color:#006751;background:#ddf5eb}
+#legState[data-kind=bad]{color:#ae2437;background:#ffedef}
+#legState[data-kind=demo]{color:#4a6175;background:#eef3f7}
+.legGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-variant-numeric:tabular-nums}
+.legGrid>div{background:#f4f7fa;padding:8px 11px;border-radius:10px;min-width:0}
+.legGrid .row{gap:5px;flex-wrap:wrap}
+.legGrid small{font-size:12px;color:#4f687b}
+.legGrid b{display:block;font-size:19px;letter-spacing:-.4px;line-height:1.4}
+.legGrid b span{font-size:12px;font-weight:500;color:#567084;letter-spacing:0}
+.legGrid small[data-lost=true]{color:#9b4d08}
+#legNote{font-size:13px;line-height:1.42;color:#536c7e}
+#legNote.error{font-weight:600;color:#a82c26}
+#legInfo{font-size:12px;color:var(--muted)}
+#legInfo summary{cursor:pointer;line-height:1.5}
+#legInfo p{padding:6px 0 2px}
+#legInfo code{font:12px ui-monospace,monospace}
+@media(min-width:821px) and (max-height:850px){
+ .panel header{min-height:66px;padding:8px 0}
+ .panel aside{gap:9px}.panel aside .card{padding:12px 15px}
+ .panel #targets{margin:9px 0;gap:7px}.panel .place{min-height:56px;padding:8px}
+ .panel #legs{gap:7px}.legGrid>div{padding:6px 10px}
+ .panel #foot{padding-top:5px;margin-top:5px;font-size:12px}
+ .panel .legend{padding:12px 14px;font-size:12px}
+}
+@media(max-width:1090px){
+ .panel #stopNote{max-width:285px}
+ .panel #stop{min-width:145px}
+ .panel #mapPose{text-align:right}
+ .panel .place{gap:6px;padding:8px}
+ .panel .place span{font-size:14px}
+ .panel header{gap:8px}
+}
+@media(max-width:820px){
+ .panel{padding:0 10px 15px}
+ .panel aside .card{padding:12px 14px}
+ .panel .layout{gap:10px}
+ .panel #health{order:-3}.panel #destinations{order:-2}
+ .panel #legs{order:-1;gap:7px}
+ .panel .place{min-height:50px;padding:7px}
+ .panel .place svg{width:29px;height:29px}
+ .panel #stopNote{max-width:none}
+ .panel #stop{min-width:128px}
+ .panel #targets{margin:9px 0 0;gap:7px}
+ .panel #stage{min-height:320px}
+ .panel form{margin-top:8px}
+ .panel .legGrid>div{padding:6px 9px}
+ .panel #caps{font-size:11px}
+ .panel #message{font-size:13px}
+ .panel #state{font-size:16px}
+ .legGrid b{font-size:16px}
+}
+@media(max-width:420px){
+ .panel .place svg{width:24px;height:24px;padding:4px}
+ .panel .place{padding:6px}
+ .panel .place span{font-size:13px}
+ .panel .map .row{gap:4px}
+ .panel #mapPose{font-size:11px}
+ .panel #frame{font-size:11px}
+ .panel .legGrid .row{gap:3px}
+}
 </style>
-<main>
+<main id="console">
 <header><h1><b>G1</b>办公室导航</h1><div id="mode">正在读取地图</div>
 <div id="stopBar" hidden><span id="stopNote" role="alert">停止行走并撤销目标，保留原厂站立控制，不切阻尼或关机。</span>
 <button id="stop" type="button">停止导航</button></div></header>
 <div class="layout">
 <section class="card map">
-<div class="row"><h2>雷达地图</h2><div id="tools" class="tools" hidden>
+<div class="row"><h2 id="mapTitle"><svg id="lidarIcon" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12 20 4M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>雷达地图</h2><small id="mapPose" hidden></small><div id="tools" class="tools" hidden>
 <button id="start" aria-pressed="false">改起点</button>
 <button id="block" aria-pressed="false">放置障碍</button>
 <button id="remove" disabled>移除障碍</button></div></div>
@@ -115,8 +208,8 @@ header{padding:12px 0}.layout{gap:14px}aside{gap:10px}aside .card{padding:14px 1
 </section>
 <aside>
 <section id="health" class="card"><div class="row"><div id="state" role="status">正在加载</div><small id="frame"></small></div><p id="message"></p><small id="voice"></small></section>
-<section class="card">
-<div class="row"><h2>选择目的地</h2><small id="verb"></small></div>
+<section class="card" id="destinations">
+<div class="row"><h2>选择目的地</h2><small id="caps" hidden></small><small id="verb"></small></div>
 <div id="targets"></div>
 <form><input id="name" aria-label="地点或别名" placeholder="输入地点或别名，如去饮水机" required autocomplete="off"><button id="go" disabled>预览</button></form>
 </section>
@@ -126,6 +219,17 @@ header{padding:12px 0}.layout{gap:14px}aside{gap:10px}aside .card{padding:14px 1
 <p id="feedback" role="status"></p>
 <div class="actions" id="previewActions"><button id="cancel" disabled>清除路线</button></div>
 <small id="foot"></small>
+</section>
+<section id="legs" class="card" aria-label="腿部数据采集" hidden>
+<div class="row"><h2><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="M2 12h4l3-8 5 16 3-8h5"/></svg>腿部采集</h2><span id="legState" role="status">等待读数</span></div>
+<div class="legGrid">
+  <div><div class="row"><small>高频关节</small><small id="lowHz">—</small></div><b><strong id="lowCount">—</strong> <span>帧</span></b></div>
+  <div><div class="row"><small>低频关节</small><small id="lfHz">—</small></div><b><strong id="lfCount">—</strong> <span>帧</span></b></div>
+</div>
+<p id="legNote">等待机载记录器回报。</p>
+<details id="legInfo"><summary id="legSummary">查看记录说明</summary>
+<p id="legGuide"></p><code id="legSession"></code>
+</details>
 </section>
 </aside>
 </div>
@@ -155,6 +259,45 @@ async function api(url,body){
 function feedback(text,error=false){
   $('feedback').textContent=text;$('feedback').classList.toggle('error',error);
 }
+function renderCapture(r){
+  if(!map?.leg_capture)return;
+  const d=r?.legs||{}, demo=!!map.exercise, up=!!r;
+  const counts=['low','lf'];
+  const recording=up&&!demo&&d.state==='recording';
+  const fresh=k=>recording&&d[k]?.count>0&&Number.isFinite(d[k].age)&&d[k].age<2;
+  const n=counts.filter(fresh).length;
+  const error=!up||['error','stale','closed'].includes(d.state);
+  const note=$('legNote'), tag=$('legState');
+  tag.dataset.kind=demo?'demo':error?'bad':n===2?'ok':'wait';
+  tag.textContent=demo?'演练 · 不采集':!up?'连接中断':error?({error:'采集异常',stale:'数据停更',closed:'采集已结束'})[d.state]:
+    n===2?'双路记录中':n===1?'单路记录中':'等待关节数据';
+  for(const k of counts){
+    const s=d[k],hz=$(k+'Hz');
+    $(k+'Count').textContent=!demo&&Number.isSafeInteger(s?.count)?s.count.toLocaleString('zh-CN'):'—';
+    hz.dataset.lost=String(up&&!demo&&!fresh(k));
+    hz.textContent=demo||!up?'—':!fresh(k)?(s?.count?'已停更':'未收到'):
+      Number.isFinite(s?.hz)?s.hz.toFixed(1)+' Hz':'—';
+  }
+  const problem=d.timeline===false||d.events_ok===false;
+  note.classList.toggle('error',!demo&&(error||problem));
+  const text=demo?'接入 G1 后自动记录双腿、腰部和机身 IMU。':
+    !up?'无法确认机载记录状态。':!n?(d.message||'等待机载记录器回报。'):
+    n===2?'双腿、腰部和机身 IMU 正在写入机身。':
+    (fresh('lf')?'仅低频关节有数据。高频通道未更新。':'仅高频关节有数据。请检查运控所需的低频通道。');
+  note.textContent=text+(d.timeline===false?' 导航时间线未运行。':'')+(d.events_ok===false?' 事件写入失败。':'');
+  const elapsed=Math.max(0,Math.floor(d.elapsed||0));
+  const duration=[Math.floor(elapsed/60),elapsed%60].map(x=>String(x).padStart(2,'0')).join(':');
+  $('legSummary').textContent=demo?'查看采集说明':up&&Number.isFinite(d.bytes)?
+    '记录 '+duration+' · '+(d.bytes/1e6).toFixed(1)+' MB · 查看详情':'查看采集说明';
+  $('legGuide').textContent='高频与低频分别对应 lowstate 和 lf/lowstate。停止导航后继续记录，终端输入 stop 结束会话，再用「取回导航记录」导出 CSV。'+
+    (d.timeline?' 雷达与控制时间线进程运行中。':'');
+  $('legSession').textContent=demo?'':map.session_id||'';
+  $('mapPose').textContent=!up?'定位状态未知':r.pose?('G1  ·  '+r.pose.slice(0,2).map(v=>v.toFixed(2)).join(', ')+' m  ·  '+angle(r.pose[2])):'等待匹配底图';
+  $('frame').textContent=demo?'离线模拟':!up?'无实时反馈':
+    'FSM '+(r.fsm_id??'—')+(Number.isFinite(r.scan_age_s)?'  ·  雷达 '+Math.round(1000*r.scan_age_s)+' ms':'  ·  等待雷达');
+  $('caps').hidden=!Number.isFinite(r?.max_speed);
+  if(!$('caps').hidden)$('caps').textContent='限速 '+r.max_speed.toFixed(2)+' m/s';
+}
 function controls(){
   if(map?.live)$('verb').textContent=busy?'正在提交':ready&&!stopRequired?'单击即出发':'暂不可下发';
   for(const b of document.querySelectorAll('#targets button,#go')){
@@ -174,6 +317,7 @@ function target(p){
     'M12 2C10 6 5 10 5 14a7 7 0 0 0 14 0C19 10 14 6 12 2Z M8 14q0 3 3 3';
   b.innerHTML='<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="'+icon+'"/></svg>';
   text.textContent='去'+p.name;b.setAttribute('aria-label',text.textContent);sub.textContent=fmt([p.x,p.y])+' m · '+angle(p.yaw);
+  b.title=p.name+' · '+sub.textContent;
   text.append(sub);b.append(text);
   b.onclick=e=>{if(!map.live||e.detail<=1)go(p.name)};
   $('targets').append(b);
@@ -296,12 +440,15 @@ async function status(){
       throw Error('地图坐标系已变化，请刷新页面');
     }
     if(!stopRequired){revision=r.revision;stamp=r.stamp}
+    renderCapture(r);
     changes=r.changes;
     const first=!pose&&r.pose;
     ready=r.ready&&!stopRequired;pose=r.pose;
     if(!map.live||!busy){
       $('state').textContent=r.mode;
-      $('message').textContent=stopRequired?'只读监看中，暂不可提交新目标。':r.message;
+      $('message').textContent=stopRequired?'只读监看中，暂不可提交新目标。':
+        ready&&r.blocked?r.blocked+'。通道恢复后可能自动续走。':
+        map.leg_capture&&!map.exercise&&!map.shadow?r.reason||r.message:r.message;
     }
     $('voice').textContent=r.voice||'';$('voice').classList.toggle('error',/失败|超时/.test(r.voice||''));
     if(first)fit();
@@ -314,7 +461,7 @@ async function status(){
     if(!busy&&!stopRequired&&map.live){
       selected=dest?.name||'';
       show(dest?{...dest,goal_id:r.goal_id,length:ready?r.length:null,path:ready?r.path:[]}:null);
-      $('mode').textContent=ready?'实机 · 点击即出发':'实机 · 暂不可下发';
+      $('mode').textContent=map.shadow?'影子模式 · 不行走':ready?'实机 · 点击即出发':'实机 · 暂不可下发';
       if(ready){
         $('stopNote').textContent=stopHint;
         let text='';
@@ -327,11 +474,16 @@ async function status(){
           else text=r.path?.length?'已更新路线':'已收到目标，正在规划路线…';
         }
         feedback(text,!!r.blocked);
-      }else feedback(r.has_goal?'请核对现场，当前任务的执行状态未确认。':'',!!r.has_goal);
+      }else if(r.safety==='latched'&&!map.shadow){
+        feedback('保护已锁定。停止导航并确认停稳后，终端输入 stop，排查后再开会话。',true);
+      }else if(r.has_goal)feedback('请核对现场，当前任务的执行状态未确认。',true);
+      else feedback(map.leg_capture&&!map.shadow&&!map.exercise&&r.safety==='ready'&&r.pose?
+        '确认安全后，在导航终端输入「启用」即可选点。':'');
     }
   }catch(e){
     if(map.live&&id!==version)return setTimeout(status,0);
     ready=false;pose=null;changes=null;revision=undefined;stamp=undefined;show(null);
+    renderCapture(null);
     $('state').textContent='状态不可用';$('voice').textContent='';
     $('message').textContent=e.name==='TimeoutError'?'状态请求超时，正在重连':e.message;
     if(map.live&&busy)submissionFailed('提交期间连接中断，无法确认目标是否生效。');
@@ -345,7 +497,8 @@ async function status(){
     if(busy){++version;busy=false}
     selected='';show(null);feedback('');
   }
-  $('state').classList.toggle('wait',!ready);controls();draw();setTimeout(status,200);
+  $('state').classList.toggle('wait',!ready||['等待通行或定位','正在同步','导航失败'].includes($('state').textContent));
+  controls();draw();setTimeout(status,200);
 }
 // Project from the lower left map origin to the flipped PNG and then into CSS pixels.
 function screenXY([x,y]){
@@ -469,6 +622,11 @@ async function init(){
   if(map.live===$('stopBar').hidden)throw Error('页面模式已改变，请刷新');
   start=map.start;img.src=map.image;await img.decode();
   const live=map.live;
+  if(live&&map.leg_capture){
+    $('console').classList.toggle('panel',true);
+    $('legs').hidden=$('mapPose').hidden=$('lidarIcon').hidden=false;
+    $('frame').title='底图 '+map.frame;
+  }
   if(live)pageId=crypto.randomUUID();
   if(!stopRequired)$('mode').textContent=live?'实机 · 等待就绪':map.playback?'历史回放 · 不下发':map.onboard?'机载定位 · 只读':map.observe?'只读定位 · 不下发':'离线预览 · 无实机指令';
   $('mode').classList.toggle('live',live);$('tools').hidden=live||map.observe;
@@ -477,6 +635,9 @@ async function init(){
   $('observedBlock').hidden=$('observedFree').hidden=!('playback' in map);
   $('foot').textContent=live?'保持本页在线。通道清空后可能自动续走。停止导航只停止行走、撤销目标，保留原厂站立控制，不切阻尼或关机。紧急情况请用遥控器接管。':map.tracking?'选点后随雷达观测重算路线。通道堵塞时等待，恢复通行后重新显示。定位中断后需重新选点。':map.observe?'位置随雷达更新。路线仅按点击时的位置和底图预览，不含新障碍。':'仅在本地地图上规划。修改起点或临时障碍会重新计算路线。';
   $('go').textContent=live?'前往':'预览';$('previewActions').hidden=live;
+  if(live&&map.leg_capture&&!map.exercise){
+    $('foot').textContent=map.shadow?'只读观察并记录，不接受移动指令。':'通道恢复后可能续走。保持本页在线，紧急时用遥控器接管。';
+  }
   for(const p of map.places){
     target(p);$('originChoice').add(new Option(p.name,p.name));
   }

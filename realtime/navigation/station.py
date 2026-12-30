@@ -141,7 +141,10 @@ class Station:
         return dict(ready=not msg, pose=pose, mode=mode if not msg else "暂不可下发",
                     frame=m["frame"] if m["localised"] else self.frame, stamp=time.monotonic(), voice=voice, safety=c["safety"],
                     has_goal=m["has_goal"], goal_id=goal_id, scans=m["scans"], blocked=blocked,
-                    message=" · ".join([*detail, msg or note]),
+                    message=" · ".join([*detail, msg or note]), reason=msg or note,
+                    fsm_id=fsm, scan_age_s=c.get("scan_age_s"), max_speed=c.get("max_speed"),
+                    faults=c.get("reasons") or [], adapter_faults=(c.get("adapter") or {}).get("reasons") or [],
+                    max_turn=c.get("max_turn"), leg_odometry=c.get("leg_odometry"),
                     name=m.get("named_goal", ""),
                     revision=m["revision"], path=path, length=distance(path))
 

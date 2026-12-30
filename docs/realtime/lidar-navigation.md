@@ -143,6 +143,12 @@ bash realtime/run.sh lidar station "$MAP" "$PLACES" --observe --prefix g1check_ 
 
 ## 5　运动边界与排障
 
+### 可选的采集状态
+
+只在接入独立记录器的监督会话中，`GET /api/map` 可声明 `leg_capture: true`，并提供 `session_id` 和 `shadow`。此时页面从 `/api/status` 的 `legs` 字段读取两路 LowState 的帧数、最近帧年龄和频率，分别显示双路、单路、等待、停更或异常。两路对应 `low` 和 `lf`，各含 `count`、`hz` 和以秒计的 `age`。可用 `elapsed`、`bytes`、`timeline`、`events_ok` 报告时长、字节数和日志健康状况。
+
+状态卡只说明采集情况。运动授权和低频状态的新鲜度由适配器及控制器独立检查。网页停止不结束采集。通用命令不会自行创建这个现场记录器，未声明时页面不展示采集卡。演练会话用 `exercise: true` 标明未采集。
+
 ### 提交、等待和停止
 
 1. 先完成[适配器实机核实](g1-adapter.md#7-待实机核实)。现场操作员单独授权并启用运动后，使用 `bash realtime/run.sh lidar station "$MAP" "$PLACES" --dispatch --prefix g1check_ --port 18767`。本页没有启用运动或改变姿态的接口。影子适配器只允许观察。
