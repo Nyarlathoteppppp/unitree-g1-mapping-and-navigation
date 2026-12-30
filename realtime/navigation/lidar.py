@@ -152,6 +152,7 @@ def main(argv=None):
     body.add_argument("--port", type=int, default=18766)
     body.add_argument("--output", type=Path, required=True, help="new local session directory for logs")
     body.add_argument("--record", action="store_true", help="also write this session's raw ROS 2 bag under MID360/")
+    body.add_argument("--announce", action="store_true", help="ask the G1 speaker to announce the first valid map match once")
     station = commands.add_parser("station", allow_abbrev=False, help="serve the named waypoint page on loopback")
     station.add_argument("source", type=Path, help="saved maps/ library")
     station.add_argument("places", type=Path)

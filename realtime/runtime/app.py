@@ -64,7 +64,7 @@ def control(a: argparse.Namespace) -> int:
         cfg.imu_delay = a.imu_delay
     if a.follow_model:
         cfg.navigator.follow_model = FOLLOW_MODEL
-    c = Control(cfg, ControlConfig(need_robot=not a.no_robot_state), a.prefix).start()
+    c = Control(cfg, ControlConfig(need_robot=not a.no_robot_state, leg_odometry=not a.no_leg_odometry), a.prefix).start()
     while not stop.wait(0.2) and not c.threads.stop.is_set():
         pass
     status = c.status()
@@ -344,6 +344,7 @@ def _run(a: argparse.Namespace) -> int:
         mapping_args += [flag, value] if value else []
     mapping_args += ["--camera-size", *map(str, (320, 240) if a.sim else a.camera_size)] + (["--viewer"] if a.viewer else [])
     children = [Child("control", [me, "control", *common] + (["--no-robot-state"] if a.no_robot_state else []) + (["--follow-model"] if a.follow_model else [])
+                      + (["--no-leg-odometry"] if a.no_leg_odometry else [])
                       + [x for flag, v in (("--max-speed", a.max_speed), ("--max-turn", a.max_turn), ("--imu-delay", a.imu_delay))
                          if v is not None for x in (flag, str(v))], nice=-10), Child("mapping", mapping_args, nice=5)]
 
@@ -364,15 +365,21 @@ def _run(a: argparse.Namespace) -> int:
         children.insert(2, Child("recorder", [me, "record", a.record, "--prefix", a.prefix] + (["--with-odometry"] if a.with_odometry else []), restart=False, nice=5))
     stop = _stop_event()
     start = time.monotonic()
-    for c in children:
-        c.start()
     try:
+        for c in children:
+            c.start()
         while not stop.wait(0.05):
             now = time.monotonic()
             for c in children:
                 m = c.check(now)
                 if m:
                     print(f"[{now - start:7.2f}] {m}", flush=True)
+                    # A supervised operator session must end on a lost controller
+                    # or map. A fresh process would not own the page's lease.
+                    if a.no_restart and c.name not in ("robot", "player"):
+                        if a.log:
+                            Path(a.log, "child-exit.txt").write_text(m + "\n")
+                        return 1
             while faults and now - start >= faults[0][0]:
                 _, kind, name, duration = faults.pop(0)
                 child = next(c for c in children if c.name == name)
@@ -449,6 +456,8 @@ def main(argv=None) -> int:
         p.add_argument("--log", help="directory for the latency summaries")
     for p in (r, c):
         p.add_argument("--no-robot-state", action="store_true", help="do not wait for joint and remote data (log replay)")
+        p.add_argument("--no-leg-odometry", action="store_true",
+                       help="omit foot velocity measurements while keeping robot/remote checks and waist kinematics")
         p.add_argument("--max-speed", type=float, help="lower the walking speed to this [m/s]")
         p.add_argument("--imu-delay", type=float, help="measured seconds to subtract from LiDAR IMU timestamps in the front end")
         p.add_argument("--max-turn", type=float, help="lower the turning rate to this [rad/s]")
@@ -490,6 +499,8 @@ def main(argv=None) -> int:
     r.add_argument("--depth", action="store_true", help="the simulated robot also has its depth camera; a real one is described in its camera file")
     r.add_argument("--seed", type=int, default=0)
     r.add_argument("--duration", type=float, default=float("inf"))
+    r.add_argument("--no-restart", action="store_true",
+                   help="end the session on worker exit instead of restarting it (supervised navigation)")
     r.add_argument("--inject", action="append", default=[], metavar="KIND:PROCESS:TIME[:DURATION]",
                    help="fault test: stop (for DURATION seconds) or kill the process control, mapping or robot")
     r.add_argument("--no-mission", action="store_true", help="goals and arming come from the command line")

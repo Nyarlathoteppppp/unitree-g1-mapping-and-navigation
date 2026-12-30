@@ -46,6 +46,7 @@ from .map_server import MapServer
 from .messages import Guidance, Prediction, Report, ScanPacket
 
 WALKING = (500, 501, 801)          # states of the G1 locomotion service that follow velocity commands
+WEB_WATCH_SECONDS = 1.2
 
 
 def _pose_fresh(m: MapServer, now: float) -> bool:
@@ -58,6 +59,7 @@ class ControlConfig:
     plan_period: float = 0.1             # longest time between two plans; every new scan triggers one [s]
     imu_wait: float = 0.03               # a scan waits at most this long for the IMU data that belong to it [s]
     need_robot: bool = True              # False: no robot state is available (log replay), its age is not checked
+    leg_odometry: bool = True            # Independent of low-state, remote and waist observations
 
 
 class ThreadGroup:
@@ -105,6 +107,10 @@ class Control:
         self.command = contract.slot(contract.COMMAND, True, prefix=prefix)
         self.robot_state: contract.RobotState | None = None
         self.adapter_status: dict | None = None
+        self._adapter_t: float | None = None
+        self._watch_page: str | None = None
+        self._watch_until = 0.0
+        self._watch_timeout = False
         self._new_scan = threading.Event()
         self._new_imu = threading.Event()
         self._stamp: dict[str, float] = {}
@@ -126,7 +132,8 @@ class Control:
                 self.robot_state = s = contract.RobotState(**{k: v for k, v in h.items() if k in contract.RobotState.__dataclass_fields__})
                 if len(q) >= 15 and np.isfinite(q[:15]).all():
                     waist = g1.waist_angles(q, s.mode_machine)
-                    core.on_feet(s.t, g1.feet_in_imu(q[:12], waist))
+                    if self.ctl.leg_odometry:
+                        core.on_feet(s.t, g1.feet_in_imu(q[:12], waist))
                     core.on_waist(g1.body_imu(*waist))
             m = self.near.read()
             if m is not None:
@@ -186,12 +193,27 @@ class Control:
         due, last = time.monotonic(), None
         next_report = 0.0
         while not self.threads.stop.is_set():
+            requests = self.inbox.poll()
+            r, m = self.robot_state, self.adapter.read()
             now = time.monotonic()
             self.lat.add("guard_jitter", (now - due) * 1e3)
-            for m in self.inbox.poll():
-                self._operator(m, now)
-            r, m = self.robot_state, self.adapter.read()
+            # A late poll must not revive a lost page. Keep the stop effective for
+            # this whole batch, including any racing arm request.
+            watched = self._watch_page is not None
+            expired = watched and now > self._watch_until
+            stopping = expired or (any(q.get("do") in ("disarm", "stop") for q in requests)
+                                   and (watched or any(q.get("do") == "watch" for q in requests)))
+            if expired:
+                core.safety.disarm(now)
+                self._watch_page = None
+                self._watch_timeout = True
+            for q in requests:
+                if stopping and q.get("do") == "arm":
+                    self.inbox.reply(q, {"ok": False, "armed": False, "reasons": ["stop_requested"]})
+                elif q.get("do") not in ("watch", "status"):
+                    self._operator(q, now)
             if m is not None:
+                self._adapter_t = m[0].get("t")
                 self.adapter_status = {k: m[0].get(k) for k in ("shadow", "permitted", "reasons", "sent", "last_code", "rpc_ms_p95")}
             a = self.adapter_status or {}
             external = {"executed": not a.get("shadow", False), "refusal": tuple(a["reasons"]) if a.get("permitted") else ()}
@@ -204,6 +226,12 @@ class Control:
             self.command.write(np.asarray(s.command, float), **contract.header(contract.CommandHeader(time.monotonic(), s.state.value, min(age, 1e3))))
             if s.state is State.ACTIVE:
                 self.lat.add("observation_age", age * 1e3)
+            elif s.state is not State.HOLD:
+                self._watch_page = None
+            # disarm() changes the published state only when guard() runs.
+            for q in requests:
+                if q.get("do") in ("watch", "status"):
+                    self._operator(q, now)
             if now >= next_report or (s.state, s.reasons) != last:
                 next_report, last = now + 0.1, (s.state, s.reasons)
                 report = core.report(now)
@@ -214,14 +242,37 @@ class Control:
 
     def _operator(self, m: dict, now: float) -> None:
         core, what = self.front, m.get("do")
+        page = m.get("page")
         if what == "arm":
             ok = core.safety.arm(now)
+            if ok:
+                self._watch_timeout = False
             self.inbox.reply(m, {"ok": ok, "armed": ok, "reasons": [] if ok or core.last_safety is None else list(core.last_safety.reasons)})
         elif what in ("disarm", "stop"):
             core.safety.disarm(now)
+            self._watch_page = None
             self.inbox.reply(m, {"ok": True})
+        elif what == "watch":
+            a = self.adapter_status or {}
+            if not isinstance(page, str) or not page.strip():
+                self.inbox.reply(m, {"ok": False, "error": "缺少控制页面标识"})
+            elif self._watch_page is not None and page != self._watch_page:
+                self.inbox.reply(m, {"ok": False, "error": "已有其他页面控制导航"})
+            elif core.safety.state is not State.ACTIVE:
+                self.inbox.reply(m, {"ok": False, "error": "运动未启用或已暂停"})
+            elif not self._adapter_fresh(now) or not a.get("permitted") or a.get("shadow", True) or a.get("reasons"):
+                self.inbox.reply(m, {"ok": False, "error": "实机运动接口未就绪或状态过期"})
+            else:
+                if self._watch_page is None:
+                    self._watch_page, self._watch_until = page, now + WEB_WATCH_SECONDS
+                self.inbox.reply(m, {"ok": True})
         elif what == "status":
-            self.inbox.reply(m, {"ok": True, **self.status()})
+            answer = {"ok": True, **self.status(now)}
+            if page is not None:
+                answer["other_page"] = self._watch_page is not None and page != self._watch_page
+                if page == self._watch_page:
+                    self._watch_until = now + WEB_WATCH_SECONDS
+            self.inbox.reply(m, answer)
         else:
             self.inbox.reply(m, {"ok": False, "error": f"unknown request {what!r}"})
 
@@ -237,12 +288,19 @@ class Control:
         t.start("plan", self._plan, -5)
         return self
 
-    def status(self) -> dict:
+    def _adapter_fresh(self, now: float) -> bool:
+        return self._adapter_t is not None and 0 <= now - self._adapter_t <= self.cfg.safety.robot_state_timeout
+
+    def status(self, now: float | None = None) -> dict:
+        now = time.monotonic() if now is None else now
         core, r = self.front, self.robot_state
         s = core.snapshot
         return {"index": core.index, "mode": core.nav.mode.value, "safety": core.safety.state.value,
-                "max_speed": core.cfg.navigator.max_speed, "imu_delay": core.cfg.imu_delay,
-                "scan_age_s": None if s is None else round(time.monotonic() - s.t, 3),
+                "max_speed": core.cfg.navigator.max_speed, "max_turn": core.cfg.navigator.max_yaw_rate,
+                "imu_delay": core.cfg.imu_delay, "leg_odometry": self.ctl.leg_odometry,
+                "scan_age_s": None if s is None else round(now - s.t, 3),
+                "adapter_age_s": None if self._adapter_t is None else round(now - self._adapter_t, 3),
+                "adapter_fresh": self._adapter_fresh(now), "watch_timeout": self._watch_timeout,
                 "reasons": list(core.last_safety.reasons) if core.last_safety else [], "drift_sigma": None if s is None else round(s.drift_sigma, 3),
                 "goal_sigma": round(core.guidance.goal_sigma, 3) if core.guidance else None,
                 "near_field": core.near.status(), "fsm_id": r.fsm_id if r else None, "adapter": self.adapter_status, "events": core.safety.events[-10:],
@@ -513,7 +571,13 @@ class Mapping:
                 answer.update(self.status())
                 if q.get("with_path"):
                     named = plan.goal is not None and plan.goal.place_frame is not None
-                    answer.update(named_goal=plan.goal.label if named else "", named_path=[])
+                    searching = self.map.search is not None and not self.map.search.done
+                    # An ordinary task can also be waiting for the first packet after restart.
+                    left = self._left if self.map.packet is None else None
+                    pending = left is not None and ((left.goal is not None and left.goal.place_frame is None) or bool(left.phrase))
+                    answer.update(has_goal=plan.goal is not None or searching or pending,
+                                  path_issue=plan.path_issue if named else "",
+                                  named_goal=plan.goal.label if named else "", named_path=[])
                     if named and plan.path is not None:
                         answer["named_path"] = plan.path.round(3).tolist()
             else:

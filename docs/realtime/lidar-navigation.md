@@ -11,7 +11,7 @@
 | `lidar locate --stdin` | 机载机通过 SSH 发回两路数据 | 本机只读定位和预览，可选择保存 ROS 2 包。 |
 | `lidar onboard` | 在 G1 机身读取本地 DDS | 底图、匹配、路线重算、可选录包及网页服务全部在机身。只读。 |
 | `lidar station --observe` | Linux 导航进程 | 显示实时位置、FSM 和配置，点击时仅按保存的地图预览。 |
-| `lidar station --dispatch` | Linux 导航进程和独立运动适配器 | 已有运动许可时，确认后会提交真实任务，可能立即走动。 |
+| `lidar station --dispatch` | Linux 导航进程和独立运动适配器 | 现场已启用运动时，单击地点就会提交任务，可能立即走动。停止键撤销本次行走许可和目标。 |
 
 前三种可在 Mac 上用。所有页面只监听本机环回地址。`locate` 和 `onboard` 中，粉红格表示相对底图新增的障碍，薄荷绿表示新观测到的空地，橙色表示落差。选点后随状态更新重新计算预览。通道被挡时保留选择、清空路线，清障后可再次显示。定位失效或状态请求超时会清除选择，恢复后要重新选点。新观测不会写回磁盘底图。
 
@@ -74,6 +74,10 @@ bash realtime/run.sh lidar onboard "$MAP" "$PLACES" --iface eth0 --domain 0 \
 
 如两套依赖在同一环境，可省去 `G1_DDS_PYTHON`。不录原包时去掉 `--record`。每次用新目录，`定位.jsonl` 记定位状态，`diagnostics.log` 记订阅和网页诊断。收到首条原始消息后才创建 `MID360/`。正常退出请按一次 Ctrl+C，等待写包结束。中断 SSH 后核查机身进程及录包，突然断电无法保证收尾。若希望断开操作电脑时仍保持订阅，直接在机载终端启动进程，SSH 仅转发网页。
 
+加 `--announce` 可让机载扬声器在首次有效匹配底图时播报「加载完成」。默认关闭。播报由机身触发，无需打开网页。同一进程内刷新页面或失跟后重新定位都不会重复播报。音频 SDK 在独立进程运行，页面显示的是提交结果。播报不表示已获得运动权限。
+
+机载录包和电脑端录包均以收到首条消息时的系统时间为起点，后续间隔用本机单调时钟计算，避免系统校时使回放顺序颠倒。原始 CDR 里的传感器时间戳保持不变。包时间包含传输和处理延迟，比较传感器同步性时应读取消息内部的时间戳。
+
 ```bash
 # 在操作员电脑，G1_HOST 是已核验的 SSH 主机
 ssh -N -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes \
@@ -99,7 +103,7 @@ ssh -T -o StrictHostKeyChecking=yes "$G1_HOST" 'python3 -uB - --iface eth0 --dom
     --record-bag "$OUT/field-01"
 ```
 
-打开 [只读页面](http://127.0.0.1:18764/)。移除 `--record-bag` 便不录制。录包目录必须为新目录，开始接收消息才会创建。按 Ctrl+C 退出并等到终端报告录包已关闭。新包保留两路原始 CDR 及传感器内嵌时间戳，包的接收时间来自本机写入时刻。只保存成功传到接收端的消息。可以将其传给上面的 `--bag` 重放。
+打开 [只读页面](http://127.0.0.1:18764/)。移除 `--record-bag` 便不录制。录包目录必须为新目录，开始接收消息才会创建。按 Ctrl+C 退出并等到终端报告录包已关闭。只保存成功传到接收端的消息。可以将其传给上面的 `--bag` 重放。
 
 - 先核对两路都持续增长。旧样本约为 10 Hz 点云和 200 Hz IMU，双流有效载荷约 35.5 Mbit/s。只有 IMU 或只有点云时无法正常定位。检查实际报文、SSH 吞吐、丢帧、估计帧龄与消息时间差。Linux 可读 `/proc/sys/net/core/rmem_max` 和 `/proc/net/snmp` 中 UDP 的 `RcvbufErrors` 增量，先记录事实，脚本不会修改内核参数。
 - 机器人保持稳定，查看定位箭头和墙、门、转角是否对得上。定位只在匹配成功且帧仍有效时显示。不能用在陌生场地盲走来促进匹配。只读双流没有关节、遥控器和 FSM。
@@ -125,8 +129,8 @@ bash realtime/run.sh probe --iface eth0 --domain 0 --seconds 30 --out "$SESSION/
 bash realtime/run.sh adapter --iface eth0 --domain 0 --prefix g1check_ --log "$SESSION/commands.jsonl"
 
 # 终端 2，自动启动 control 和 mapping
-bash realtime/run.sh run --prefix g1check_ --map "$MAP" --max-speed 0.25 --max-turn 0.4 \
-  --imu-delay 0.005 --log "$SESSION/runtime"
+bash realtime/run.sh run --prefix g1check_ --map "$MAP" --max-speed 0.20 --max-turn 0.30 \
+  --no-leg-odometry --no-restart --imu-delay 0.005 --log "$SESSION/runtime"
 
 # 终端 3
 bash realtime/run.sh status --prefix g1check_
@@ -135,10 +139,21 @@ bash realtime/run.sh lidar station "$MAP" "$PLACES" --observe --prefix g1check_ 
 
 可用 `ssh -N -L 18764:127.0.0.1:18764 "$G1_HOST"` 转发同端口，先退出本机同端口的只读页面。检查 `control.adapter` 的 `shadow=true`、`permitted=false`、`sent=0`。页面展示控制器当前限速与延迟，数字是配置值。再核对 `mapping.localised`、`pose_fresh`、增长的 `scans` 和 `mapping.frame` 与点位表一致。未装载旧图也可能显示已定位。退出时依次停止页面、运行时和适配器。
 
+这里先测纯雷达惯性定位。`--no-leg-odometry` 只关足端里程约束，仍读取腰姿、遥控和机身状态。去掉该参数可在相同路线上对照腿部约束。`--no-restart` 在子进程意外退出时结束本次运行，日志中保留 `child-exit.txt`。0.20 m/s 是水平合速度指令上限，0.30 rad/s 是角速度指令上限。实际机身速度和停车距离需要另测。
+
 ## 5　运动边界与排障
 
+### 提交、等待和停止
+
+1. 先完成[适配器实机核实](g1-adapter.md#7-待实机核实)。现场操作员单独授权并启用运动后，使用 `bash realtime/run.sh lidar station "$MAP" "$PLACES" --dispatch --prefix g1check_ --port 18767`。本页没有启用运动或改变姿态的接口。影子适配器只允许观察。
+2. 保持当前操作页在前台。单击目的地即提交，无需再次确认。切换地点会重新规划。任务回执仅表示收到目标，随后看地图和路径长度。当前站位、目标站位或中间通道无可用路线时会给出原因，条件恢复后可能自动续走。
+3. 点击「停止导航」会分别向控制器请求解除本程序的行走许可，向规划器请求撤销目标。两路独立返回，不发阻尼、蹲站、关机等指令。回执只表示软件处理状态，必须现场确认实际停稳。任一回执缺失请立即由现场人员接管。需要重新行走时先确认旧任务已清空，再由现场人员重新启用。
+4. 首次提交时由操作页接管心跳。连续 1.2 秒未收到该页心跳，控制进程会解除本程序的行走许可。只读查询和其他标签页不会续期，网络恢复后也不会自动重新授权。失联时规划器可能仍保留目标，重新启用前须检查并清除旧任务。不要用关闭网页代替停止键。1.2 秒是控制进程判断失联的阈值，不能当作实际停稳时间。
+
+### 检查项
+
 - 同一台 G1 上，手机显示走跑和 SDK 实际接收速度需要分开验证。缺少 `rt/sportmodestate` 时影子模式不会主动发运动 RPC 补查。当前控制器和适配器只允许 FSM 500、501、801。802 可观察，导航页不会自动切模式。另见[适配器实机核实清单](g1-adapter.md#7-待实机核实)。
-- 通过独立的硬件检查、现场许可、运动接口启用和人工解锁后，才可单独使用 `lidar station "$MAP" "$PLACES" --dispatch --prefix g1check_`。此页不能启用适配器或切换姿态。点击后需明确确认。页面在状态可用时显示路径和剩余路径长度。任务等待时，条件恢复可能自动续走。离开页面不等于取消。取消撤回目标，现场仍须确认实体停稳。取消确认后的旧请求不能重建同一任务，建图进程重启后须重新提交命名任务。
+- 网页使用最新状态携带的任务版本和机载时间。停止后，旧版任务请求会失效。建图进程重启后须重新提交命名任务。
 - 定位用雷达惯性滤波和已存关键帧匹配。完整进程有合适的关节和接触观测时才可加入腿部约束。全局路径在已知可通行栅格上搜索，局部控制评估速度、制动、行人预测和净空，路断时等待并重算。雷达过期时运动监管进入保护状态。网页只传目标，不生成步态。
 - 低速不保证无接触。合成 G1 办公室与横穿压力场景中出现过行人接触、脚踝撞上线槽和跌倒。先清空路线，挪走低矮杂物和线缆，隔离行人，核实操作者能接管。另测实际方向、转向、制动、遥控优先级和断流行为。无人值守和人群穿行尚未验收。
 - 技术支持示例 [unitree_slam_nav](https://github.com/Magicgravel/unitree_slam_nav) 可参考 TF、栅格与 Nav2 分层。G1 的[官方速度接口](https://github.com/unitreerobotics/unitree_sdk2_python/blob/master/unitree_sdk2py/g1/loco/g1_loco_client.py)和[原厂 SLAM 接口仓库](https://github.com/unitreerobotics/unitree_slam)无法证明特定机器已开放全套导航。第三方 [Grove G1](https://github.com/Adyansh04/grove-g1#on-the-real-g1) 展示了存图、重定位、按目标导航的做法。此处使用仓库自己的实时控制链。
@@ -161,7 +176,7 @@ NavFn 的开关含义见[插件说明](https://docs.nav2.org/rolling/configurati
 
 ```bash
 realtime/.venv/bin/python -B -m pytest -q -p no:cacheprovider \
-  realtime/tests/test_{station,locate,onboard,obstacle_replan,places,nav2_map,nav2_replay,lidar,route_view,people,safety_and_planner,lio,stationary_relocalization,consistency,named_cancel}.py
+  realtime/tests/test_{dispatch,web_watch,session_exit,sink_stop_race,slow_navigation,announcement,station,locate,onboard,obstacle_replan,places,nav2_map,nav2_replay,lidar,route_view,people,safety_and_planner,lio,stationary_relocalization,consistency,named_cancel,benchmarks}.py
 node --test realtime/tests/station_observe.cjs
 ```
 

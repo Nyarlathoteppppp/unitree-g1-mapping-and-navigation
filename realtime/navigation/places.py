@@ -57,11 +57,21 @@ def resolve_place(path: Path, name: str) -> dict:
 
 def motion_problem(control: dict) -> str:
     """Do not queue a trip in shadow mode that could begin when someone later arms the robot."""
+    if control.get("other_page"):
+        return "另一页面正在控制，请在原页面操作。停止导航始终可用"
+    if control.get("watch_timeout"):
+        return "操作页失联，已解除运动许可。核对现场后在导航终端重新启用"
+    if control.get("adapter_fresh") is False:
+        return "运动接口状态已过期，请检查机身适配器"
     if control.get("safety") != "active":
         reasons = control.get("reasons") or []
+        if control.get("fsm_id") == 802 and "controller_not_walking" in reasons:
+            return "走跑 802 的自动速度控制尚未核验，保留定位，未启用导航"
+        if control.get("safety") == "ready" and not reasons:
+            return "运动已锁定，需在导航终端手动启用"
         return "运动未启用或已暂停" + (" · " + ", ".join(reasons) if reasons else "")
     adapter = control.get("adapter") or {}
-    if not adapter.get("permitted") or adapter.get("shadow", True):
+    if not adapter.get("permitted") or adapter.get("shadow", True) or adapter.get("reasons"):
         reasons = adapter.get("reasons") or []
         return "实机运动接口未启用" + (" · " + ", ".join(reasons) if reasons else "")
     return ""

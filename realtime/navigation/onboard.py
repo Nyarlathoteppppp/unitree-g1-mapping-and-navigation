@@ -12,6 +12,10 @@ from realtime.navigation.locate import Locator, packets, serve_feed
 def onboard(args):
     site = Locator(args.source, args.places, args.imu_delay, False)
     site.info["onboard"] = True
+    if args.announce:
+        from realtime.navigation.announcement import ReadyAnnouncement
+
+        site.announcement = ReadyAnnouncement(args.iface, args.domain)
     args.output.mkdir(parents=True, exist_ok=True)
     recording = args.output / "MID360" if args.record else None
     diagnostic = args.output / "diagnostics.log"

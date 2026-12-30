@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -39,10 +41,11 @@ def distance(path):
 
 
 class Station:
-    def __init__(self, source: Path, places: Path, start, prefix=None, *, observe=False):
+    def __init__(self, source: Path, places: Path, start, prefix=None, *, observe=False, announcement=None):
         self.frame = read_index(source)["home"]
         self.start, self.prefix = start, prefix
         self.observe, self.live = observe, start is None and not observe
+        self.announcement = announcement
         # Freeze the file for this page. A displayed target and a submitted target must match.
         saved = read_places(places)
         if saved["frame"] != self.frame:
@@ -65,23 +68,40 @@ class Station:
     def ask(self, target, q):
         from realtime.runtime.links import PREFIX, ask
 
-        answer = ask(target, q, prefix=self.prefix or PREFIX)
+        timeout = 2.0
+        if "page_deadline" in q:
+            timeout = min(timeout, q["page_deadline"] - time.monotonic())
+            if timeout <= 0:
+                raise ValueError("点选已过期，未提交目标")
+        answer = ask(target, q, prefix=self.prefix or PREFIX, timeout=timeout)
         if not answer.get("ok"):
             raise ValueError(answer.get("error", "导航服务拒绝请求"))
         return answer
 
-    def status(self):
+    def announce(self, found):
+        if self.announcement is None:
+            return ""
+        if found:
+            self.announcement.matched()
+        return self.announcement.message
+
+    def status(self, page=None):
         if not (self.live or self.observe):
             return dict(ready=True, pose=None, mode="离线预览", message="未连接机器人")
         m = self.ask("mapping", {"do": "status", "with_path": self.live})
-        c = self.ask("control", {"do": "status"})
         matched = m["localised"] and m["frame"] == self.frame
         found = matched and m["pose_fresh"] and m["position"] is not None
+        voice = self.announce(found)
+        c = self.ask("control", dict(do="status", page=page) if self.live and page else {"do": "status"})
         pose = [*m["position"][:2], m["yaw"]] if found else None
         fsm = c.get("fsm_id")
         detail = ['FSM ' + (str(fsm) if fsm is not None else '未读到')]
         if c.get("max_speed") is not None:
             detail.append(f'限速 {c["max_speed"]:g} m/s')
+        if c.get("max_turn") is not None:
+            detail.append(f'转向 ≤ {c["max_turn"]:g} rad/s')
+        if "leg_odometry" in c:
+            detail.append("雷达 + IMU · 腿部约束已开" if c["leg_odometry"] else "雷达 + IMU")
         if c.get("imu_delay") is not None:
             detail.append(f'IMU 延迟 {1000 * c["imu_delay"]:g} ms')
         if self.observe:
@@ -91,23 +111,50 @@ class Station:
             if found:
                 detail.append(f'({pose[0]:.2f}, {pose[1]:.2f}) m')
             return dict(ready=found, pose=pose, mode="已定位 · 只读" if found else "定位数据过期或未通过检查" if matched else "等待匹配底图",
-                        message=" · ".join(detail), scans=m["scans"])
+                        message=" · ".join(detail), scans=m["scans"], voice=voice)
         msg = motion_problem(c)
         if not found:
             msg = "定位数据过期或未通过检查" if matched else "尚未定位到点位所属的地图"
         path = m.get("named_path", []) if found else []
+        blocked = {
+            "start": "当前位置的可站立空间不足或未确认",
+            "goal": "目标站位的净空不足或未确认",
+            "route": "当前可通行区域内没有连通路线",
+        }.get(m.get("path_issue"), "") if found else ""
         mode = {"idle": "待命", "goto": "导航中", "waiting": "等待通行或定位", "arrived": "已到达",
                 "failed": "导航失败", "explore": "探索中", "recovery": "恢复中"}.get(c["mode"], c["mode"])
         note = {"waiting": "通路或定位恢复后会自动续走。长时间等待请检查门角与盲区，或取消任务。",
                 "goto": "任务执行中 · 更换目标会重新规划", "arrived": "已进入目标容差范围，请核对实际站位"}.get(
                     c["mode"], "已定位，提交后 G1 可能立即移动")
         return dict(ready=not msg, pose=pose, mode=mode if not msg else "暂不可下发",
+                    frame=self.frame, stamp=time.monotonic(), voice=voice, safety=c["safety"],
+                    has_goal=m["has_goal"], scans=m["scans"], blocked=blocked,
                     message=" · ".join([*detail, msg or note]),
-                    name=m.get("named_goal", "") if found else "",
+                    name=m.get("named_goal", ""),
                     revision=m["revision"], path=path, length=distance(path))
 
-    def web_status(self):
-        return self.status()
+    def web_status(self, page=None):
+        return self.status(page)
+
+    def stop_navigation(self):
+        """Stop the controller even if mapping is stalled, and invalidate queued goals independently."""
+        if not self.live:
+            raise ValueError("此页未连接实机运控")
+        def send(target, operation):
+            try:
+                self.ask(target, {"do": operation})
+                return True
+            except (OSError, ValueError, KeyError, TypeError):
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            control = pool.submit(send, "control", "disarm")
+            mapping = pool.submit(send, "mapping", "cancel")
+            locked, cleared = control.result(), mapping.result()
+        message = "运动许可已关闭" if locked else "未收到停控回执"
+        message += " · 已撤销目标" if cleared else " · 未确认目标撤销"
+        message += "。请现场确认停稳" if locked and cleared else "。请立即用遥控器接管并核对现场"
+        return dict(ok=locked and cleared, control=locked, mapping=cleared, message=message)
 
     def preview(self):
         status = self.status()
@@ -119,6 +166,8 @@ class Station:
         # A preview tab left open across a restart must never issue live commands.
         if not isinstance(data, dict) or data.get("live", False) is not self.live:
             raise ValueError("页面运行模式已改变，请刷新")
+        if action == "stop":
+            return self.stop_navigation()
         if action == "cancel":
             if self.live:
                 self.ask("mapping", {"do": "cancel"})
@@ -127,12 +176,20 @@ class Station:
         if q is None:
             raise ValueError("未找到该地点，请选择已有点位")
         if self.live:
+            page, stamp = data.get("page"), data.get("stamp")
+            # A request can spend seconds in a stalled SSH tunnel before it reaches
+            # our IPC timeouts. Use the server time of the operator's last status.
+            if (not isinstance(page, str) or not page or type(stamp) not in (int, float)
+                    or not 0 <= time.monotonic() - stamp < 1.2):
+                raise ValueError("操作页状态已过期，请确认连接并重新选择")
             status = self.status()
             if not status["ready"]:
                 raise ValueError(status["message"])
             if status["revision"] != data.get("revision"):
                 raise ValueError("导航任务已变更，之前的请求已失效")
-            answer = self.ask("mapping", dict(q, revision=status["revision"]))
+            deadline = stamp + 1.2
+            self.ask("control", dict(do="watch", page=page, page_deadline=deadline))
+            answer = self.ask("mapping", dict(q, revision=status["revision"], page_deadline=deadline))
             return dict(**public_goal(q), path=[], length=None, message=f'已提交目标 #{answer["goal"]}，等待在线规划')
         if self.observe:
             start, state, esdf, origin = self.preview()
@@ -167,6 +224,9 @@ class Station:
 
 def make_server(station: Station, port: int):
     page = Path(__file__).with_suffix(".html").read_bytes()
+    # A reload during an active trip must offer Stop before the map decodes.
+    if station.live:
+        page = page.replace(b'id="stopBar" hidden', b'id="stopBar"')
 
     class Handler(BaseHTTPRequestHandler):
         def respond(self, code, data):
@@ -195,11 +255,16 @@ def make_server(station: Station, port: int):
                 if post:
                     if self.headers.get("Origin") != "http://" + host or self.headers.get_content_type() != "application/json":
                         return self.respond(403, dict(error="请使用同源导航页"))
-                    if self.path in ("/api/goto", "/api/cancel"):
+                    if self.path in ("/api/goto", "/api/cancel", "/api/stop"):
                         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
-                        return self.respond(200, station.command(self.path[5:], data))
-                    if self.path == "/api/status" and station.info.get("tracking"):
+                        result = station.command(self.path[5:], data)
+                        if result.get("ok") is False:
+                            return self.respond(503, {**result, "error": result["message"]})
+                        return self.respond(200, result)
+                    if self.path == "/api/status" and (station.info.get("tracking") or station.live):
                         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+                        if station.live:
+                            return self.respond(200, station.web_status(page=data["page"]))
                         return self.respond(200, station.web_status(preview=data["preview"]))
                 elif self.path == "/":
                     return self.respond(200, page)

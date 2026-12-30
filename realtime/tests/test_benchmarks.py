@@ -3,6 +3,29 @@ import numpy as np
 import pytest
 
 
+def test_repeated_contacts_and_safety_transitions_survive_simulation_reports():
+    from types import SimpleNamespace as NS
+
+    from realtime.g1_adapter.mock_robot import SimBody
+    from realtime.navigation.navigator import Mode
+    from realtime.simulation.closed_loop import ClosedLoop
+    from realtime.simulation.live_robot import LiveRobot
+
+    contacts = [dict(t=i, what="walker") for i in range(12)]
+    events = [(i, "stop" if i % 2 else "walk") for i in range(45)]
+    robot = NS(pose=lambda: np.zeros(3), t=50., contacts=contacts, collisions=True, fallen=False)
+    core = NS(nav=NS(mode=Mode.ARRIVED), safety=NS(events=events, state=NS(value="ready")),
+              map=NS(monitor=None), status=dict)
+    sim = NS(robot=robot, world=NS(name="crossing", goal=None), core=core, run_cfg=NS(seed=1),
+             search=None, trace=[], path_length=3., min_clearance=0., min_walker=0.,
+             odometry_error=dict, map_error=lambda: 0, timeline=events, wall=1.,
+             find=False, final=dict(mode="arrived"), errors=[], sessions=1, events=events)
+    loop, live = ClosedLoop.report(sim), LiveRobot.result(sim)
+    assert not loop["success"] and not live["success"]
+    assert loop["collisions"] == live["collisions"] == SimBody.outcome(sim)["collisions"] == contacts
+    assert loop["safety_events"] == loop["timeline"] == live["events"] == events
+
+
 def test_a_failed_run_counts_as_the_longest_one():
     """Otherwise a usage of the model that gives up in the difficult cases would look faster."""
     from realtime.benchmarks.model_delay import summary

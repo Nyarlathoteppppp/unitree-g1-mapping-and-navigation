@@ -60,14 +60,17 @@ def capture(source, path: Path):
     writer = None
     try:
         for kind, raw in source:
-            stamp = time.time_ns()
+            # Readers sort by bag time. Anchor it once so that clock corrections
+            # on the receiving host cannot reorder clouds or IMU samples.
+            received = time.monotonic_ns()
             if writer is None:
+                epoch_offset = time.time_ns() - received
                 bag = Writer(path, version=8)
                 bag.open()
                 writer = bag
                 links = {k: bag.add_connection(name, msg, typestore=store) for k, (name, msg) in TOPICS.items()}
                 print(f"本机开始保存原始点云与 IMU · {path}", file=sys.stderr, flush=True)
-            writer.write(links[kind], stamp, raw)
+            writer.write(links[kind], epoch_offset + received, raw)
             yield kind, raw
     finally:
         if writer is not None:
@@ -232,7 +235,8 @@ class Locator(Station):
             else:
                 pose, mode = candidate, "回放已定位" if self.info["playback"] else "已定位 · 只读"
                 detail.append(f"({pose[0]:.2f}, {pose[1]:.2f}) m")
-        return dict(ready=pose is not None, pose=pose, mode=mode, message=" · ".join(detail),
+        voice = self.announce(pose is not None) if self.info.get("onboard") and not self.info["playback"] else ""
+        return dict(ready=pose is not None, pose=pose, mode=mode, message=" · ".join(detail), voice=voice,
                     scans=self.scans, imu=self.imu, dropped=self.dropped)
 
     def run(self, source, log):

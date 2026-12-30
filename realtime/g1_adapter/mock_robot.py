@@ -151,7 +151,7 @@ class SimBody:
         return self.robot.pose()
 
     def outcome(self) -> dict:
-        return {"collisions": self.robot.contacts[:6], "fallen": bool(self.robot.fallen)}
+        return {"collisions": list(self.robot.contacts), "fallen": bool(self.robot.fallen)}
 
 
 class MockRobot:

@@ -87,6 +87,7 @@ class GlobalPlanner:
         self.cfg = config
         self.goal: Goal | None = None
         self.path: np.ndarray | None = None      # (n, 2) map frame
+        self.path_issue = ""                    # reason for the most recent named route failure
         self.exhausted = False
         self.frontiers: list = []
         self.semantic_score = None      # optional callable: map positions (N, 2) -> scores in [0, 1]
@@ -132,6 +133,7 @@ class GlobalPlanner:
             if g.place_frame is not None:
                 # A corrected standing pose needs the exact new endpoint, even for a sub-0.5 m shift.
                 self.path = None
+                self.path_issue = ""
         self._frontier = None if self._frontier is None else move(self._frontier)
         self._visited = [move(v) for v in self._visited]
         self._last = -np.inf                     # plan again at the next opportunity
@@ -146,6 +148,7 @@ class GlobalPlanner:
 
     def _set(self, g: Goal | None, again: bool = False) -> Goal | None:
         self.goal, self.path, self.exhausted, self._last, self._seen = g, None, False, -np.inf, None
+        self.path_issue = ""
         self._frontier, self._visited, self._empty_since, self.frontiers = None, self._visited if again else [], None, []
         return g
 
@@ -181,16 +184,25 @@ class GlobalPlanner:
         else:
             target = self.goal.position
         named = self.goal.place_frame is not None
+        self.path_issue = ""
         if named:
             # The unknown rim is useful for exploration, but can otherwise detour around a closed corridor.
             c = replace(c, grid=_variant(c.grid, allow_unknown=False, escape_radius=0.0))
             x, y = np.floor((start - origin) / grid.cell).astype(int)
             if not grid.covers(start) or state[y, x] != FREE or esdf[y, x] < c.grid.inscribed:
                 self.path = None
+                self.path_issue = "start"
                 return True
         r = _core.plan_path(g, start, target, c.grid, 0.0 if named else 1.0)
         self.stats.update(plan_ms=r.ms, expanded=r.expanded, cells=state.size)
         new = np.asarray(r.path) if r.ok else None
+        if named and not r.ok:
+            # Use the exact snapshot of this plan. A later scan may already
+            # show a different obstacle by the time the page requests status.
+            x, y = np.floor((target - origin) / grid.cell).astype(int)
+            clear = (0 <= y < state.shape[0] and 0 <= x < state.shape[1]
+                     and state[y, x] == FREE and esdf[y, x] >= c.grid.inscribed)
+            self.path_issue = "route" if clear else "goal"
         if new is not None and self.path is not None and np.linalg.norm(self.path[-1] - new[-1]) < 0.5:
             # Two routes of nearly equal cost must not alternate: keep the old one unless the new one is clearly better.
             old = remaining_path(self.path, start)

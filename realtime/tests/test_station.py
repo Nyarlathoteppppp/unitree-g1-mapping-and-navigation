@@ -2,6 +2,7 @@
 import json
 import threading
 import time
+from contextlib import contextmanager
 from http.client import HTTPConnection
 from types import SimpleNamespace
 
@@ -34,12 +35,19 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setattr(station, "load_grid", lambda path: m.map.grid)
     requests = []
     control = dict(mode="idle", safety="active", reasons=[], adapter=dict(shadow=False, permitted=True),
+                   adapter_fresh=True, other_page=False, watch_timeout=False,
                    fsm_id=500, scan_age_s=.055, max_speed=.25)
 
     def ask(self, target, request):
         requests.append((target, request["do"]))
         if target == "control":
-            assert request == {"do": "status"}
+            if request["do"] == "watch":
+                assert request["page"]
+                return {"ok": True}
+            if request["do"] == "disarm":
+                control["safety"] = "ready"
+                return {"ok": True}
+            assert request["do"] == "status"
             return control
         assert target == "mapping"
         m._request(request)
@@ -52,6 +60,10 @@ def site(tmp_path, monkeypatch):
         return station.Station(tmp_path, places, [-2., 0.] if mode == "preview" else None, observe=mode == "observe")
 
     return SimpleNamespace(make=make, m=m, requests=requests, control=control, places=places)
+
+
+def live_goal(status):
+    return dict(name="终点", live=True, revision=status["revision"], page="test-tab", stamp=status["stamp"])
 
 
 def test_preview_detours_without_touching_map_or_runtime(site):
@@ -98,9 +110,12 @@ def test_observe_shows_pose_in_802_without_submitting_anything(site):
     assert {do for _, do in site.requests} == {"status"} and site.m.map.planner.goal is None
 
 
-@pytest.mark.parametrize("block", ["frame", "shadow", "disarmed", "stale", "untrusted", "preview_tab"])
+@pytest.mark.parametrize("block", ["frame", "shadow", "disarmed", "stale", "untrusted", "preview_tab",
+                                   "adapter_fresh", "watch_timeout", "other_page"])
 def test_live_blocked_requests_never_set_goals(site, block):
     page = site.make("dispatch")
+    goal = live_goal(page.status())
+    goal.update(name="去终点", live=block != "preview_tab")
     if block == "frame":
         site.m.map.frame = "other"
     if block == "shadow":
@@ -111,15 +126,15 @@ def test_live_blocked_requests_never_set_goals(site, block):
         site.m.map.packet.t -= 1.
     if block == "untrusted":
         site.m.map.packet.trusted = False
+    if block in ("adapter_fresh", "watch_timeout", "other_page"):
+        site.control[block] = not site.control[block]
     with pytest.raises(ValueError):
-        page.command("goto", {"name": "去终点", "live": block != "preview_tab", "revision": site.m.map.revision})
-    assert site.m.map.planner.goal is None and ("mapping", "goto") not in site.requests
+        page.command("goto", goal)
+    assert site.m.map.planner.goal is None and all(do == "status" for _, do in site.requests)
 
 
-def test_loopback_submission_progress_stall_and_cancel(site):
-    page = site.make("dispatch")
-    m = site.m
-    nav = LocalNavigator(m.map.cfg.navigator)
+@contextmanager
+def loopback(page):
     with station.make_server(page, 0) as server:
         service = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .01})
         service.start()
@@ -135,33 +150,45 @@ def test_loopback_submission_progress_stall_and_cancel(site):
                 channel.close()
                 return result
 
-            assert call("/api/map")[1]["live"]
-            goal = dict(name="终点", live=True, x=9999, yaw=-9999, revision=call("/api/status")[1]["revision"])
-            assert call("/api/goto", goal, "http://another-host")[0] == 403
-            assert call("/api/arm", {})[0] == 404
-            assert call("/api/goto", {"name": "未知", "live": True})[0] == 400
-            assert m.map.planner.goal is None
-            m.map.packet.t = time.monotonic()
-            assert call("/api/goto", goal)[0] == 200
-            np.testing.assert_allclose(m.map.planner.goal.position, [2., 0.])
-            assert m.map.planner.goal.yaw == .4
-            now = time.monotonic()
-            out = update(m, nav, room(), now)
-            site.control["mode"] = out.mode.value
-            state = call("/api/status")[1]
-            assert out.command[0] > 0 and state["name"] == "终点" and state["length"] > 3.9
-            pause = update(m, nav, room(4.), now + 1.)
-            assert pause.mode == Mode.WAITING and not pause.command.any()
-            assert call("/api/status")[1]["path"] == []
-            assert update(m, nav, room(), now + 2.).command[0] > 0
-            site.control["safety"] = "hold"
-            assert call("/api/cancel", {"live": True})[0] == 200
-            assert m.map.planner.goal is None
-            assert not update(m, nav, room(), now + 3.).command.any()
+            yield call
         finally:
             server.shutdown()
             service.join()
-    assert [(t, do) for t, do in site.requests if do != "status"] == [("mapping", "goto"), ("mapping", "cancel")]
+
+
+def test_loopback_submission_progress_stall_and_cancel(site):
+    page = site.make("dispatch")
+    m = site.m
+    nav = LocalNavigator(m.map.cfg.navigator)
+    with loopback(page) as call:
+        assert call("/api/map")[1]["live"]
+        goal = live_goal(call("/api/status", {"page": "test-tab"})[1])
+        goal.update(x=9999, yaw=-9999)
+        assert call("/api/goto", goal, "http://another-host")[0] == 403
+        assert call("/api/arm", {})[0] == 404
+        assert call("/api/goto", dict(goal, name="未知"))[0] == 400
+        assert m.map.planner.goal is None
+        m.map.packet.t = time.monotonic()
+        assert call("/api/goto", goal)[0] == 200
+        np.testing.assert_allclose(m.map.planner.goal.position, [2., 0.])
+        assert m.map.planner.goal.yaw == .4
+        now = time.monotonic()
+        out = update(m, nav, room(), now)
+        site.control["mode"] = out.mode.value
+        state = call("/api/status")[1]
+        assert out.command[0] > 0 and state["name"] == "终点" and state["length"] > 3.9
+        pause = update(m, nav, room(4.), now + 1.)
+        assert pause.mode == Mode.WAITING and not pause.command.any()
+        waiting = call("/api/status")[1]
+        assert not waiting["path"] and "没有连通路线" in waiting["blocked"]
+        assert update(m, nav, room(), now + 2.).command[0] > 0
+        assert not call("/api/status")[1]["blocked"]
+        site.control["safety"] = "hold"
+        assert call("/api/cancel", {"live": True})[0] == 200
+        assert m.map.planner.goal is None
+        assert not update(m, nav, room(), now + 3.).command.any()
+    assert [(t, do) for t, do in site.requests if do != "status"] == [
+        ("control", "watch"), ("mapping", "goto"), ("mapping", "cancel")]
 
 
 def test_measured_imu_delay_reaches_controller(monkeypatch):

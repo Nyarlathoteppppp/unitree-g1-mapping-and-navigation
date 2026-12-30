@@ -114,6 +114,12 @@ def limit_speed(c: CoreConfig, forward: float | None = None, turn: float | None 
         n.max_speed, s.max_vx, s.degraded_speed = min(n.max_speed, forward), min(s.max_vx, forward), min(s.degraded_speed, forward)
         n.local.max_vy, s.max_vy = min(n.local.max_vy, forward), min(s.max_vy, forward)
         n.local.max_linear = min(n.local.max_linear, forward)
+        s.max_linear = min(s.max_linear, n.local.max_linear)
+        # Tracking uses a strict comparison on a filtered magnitude. With a
+        # 0.20 m/s cap a stalled reverse command never reaches even 0.10 m/s.
+        # Leave headroom below the reverse limit of half the forward cap.
+        if s.max_linear <= s.tracking_command:
+            s.tracking_command = 0.4 * s.max_linear
         n.local.min_vx = max(n.local.min_vx, -0.5 * s.max_vx)  # same reverse bound as SafetySupervisor
     if turn is not None:
         if not 0.1 <= turn:

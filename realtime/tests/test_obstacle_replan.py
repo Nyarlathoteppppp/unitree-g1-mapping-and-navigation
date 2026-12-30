@@ -97,6 +97,18 @@ def test_raw_returns_stop_a_previously_released_forward_command():
     assert not protected.command.any() and "protective_stop" in protected.reasons
 
 
+@pytest.mark.parametrize("x, issue", [(-2., "start"), (2., "goal")])
+def test_report_blocked_endpoint_and_clear_reason_after_replan(x, issue):
+    m = office()
+    nav = LocalNavigator(m.map.cfg.navigator)
+    obstacle = Room(8).box(x-.15, -.3, x+.15, .3).view()
+    out = update(m, nav, obstacle, 1.3)
+    assert out.mode == Mode.WAITING and not out.command.any()
+    assert m.map.planner.path_issue == issue
+    update(m, nav, room(), 2.)
+    assert m.map.planner.path is not None and not m.map.planner.path_issue
+
+
 def test_near_free_scan_overrides_a_person_in_the_old_map_but_unknown_does_not():
     saved = Room(8).box(-.1, -.3, .1, .3).view()
     m = office(saved)

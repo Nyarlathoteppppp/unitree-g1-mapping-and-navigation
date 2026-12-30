@@ -61,6 +61,7 @@ class SafetyConfig:
     tracking_lever: float = 0.5           # a turn counts with the speed at this distance from the axis [m]
     tracking_lag: float = 0.4             # time that a robot may take to follow [s]
     tracking_window: float = 0.5          # of the running means: marching on the spot sways the body by 0.1 m/s, twice a second [s]
+    max_linear: float = float("inf")      # optional combined planar speed cap, also for diagonal motion [m/s]
 
 
 # What the adapter waits for a new release by the operator for, and what this gate calls it.
@@ -198,12 +199,16 @@ class SafetySupervisor:
             reasons.append("command_stale" if np.isfinite(cmd).all() else "command_invalid")
             cmd = np.zeros(3)
         cmd = np.clip(cmd, [-0.5 * c.max_vx, -c.max_vy, -c.max_wz], [c.max_vx, c.max_vy, c.max_wz])
+        limit = c.max_linear
         if x.position_sigma > c.degraded_position_sigma:
-            cmd[:2] *= min(1.0, c.degraded_speed / max(1e-6, float(np.hypot(cmd[0], cmd[1]))))
+            limit = min(limit, c.degraded_speed)
             reasons.append("localisation_degraded")
+        speed = float(np.hypot(cmd[0], cmd[1]))
+        if speed > limit:
+            cmd[:2] *= limit / speed
+            speed = limit
 
         # Protective field: distance to the first raw return in the corridor swept by the command.
-        speed = float(np.hypot(cmd[0], cmd[1]))
         measured = float(np.hypot(*np.asarray(x.velocity[:2], float)))
         v = max(speed, measured)
         stop = v * (x.points_age + c.reaction) + v * v / (2 * c.decel) + c.margin

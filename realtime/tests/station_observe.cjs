@@ -102,3 +102,158 @@ test('A restarted server with a different saved frame cannot draw on the old map
   assert.equal(run('selected'), '');
   assert.match(node('message').textContent,/刷新/);
 });
+
+function dispatch() {
+  const {context, node, run}=viewer();
+  run("map={live:true,frame:'office',places:[{name:'A',x:1,y:2}]};pageId='original'");
+  const requests=[];
+  const replies={
+    status:{ready:true,frame:'office',pose:[0,0,0],revision:'first',stamp:7,mode:'待命'},
+    goto:{name:'A',message:'已提交'},
+    stop:{ok:true,control:true,mapping:true,message:'运动许可已关闭，已撤销目标'},
+  };
+  context.api=async (url,body)=>{
+    requests.push([url,body?JSON.parse(JSON.stringify(body)):null]);
+    const value=replies[url];
+    if(value instanceof Error)throw value;
+    return value;
+  };
+  return {node,run,requests,replies,poll:()=>run('status()'),go:()=>run("go('A')"),stop:()=>node('stop').onclick()};
+}
+
+test('One click submits the last server stamp and cannot be repeated before fresh status', async () => {
+  const {requests,run,poll,go}=dispatch();
+  await poll();
+  await Promise.all([go(),go()]);
+  await go();
+  assert.deepEqual(requests,[
+    ['status',{page:'original'}],
+    ['goto',{name:'A',live:true,page:'original',revision:'first',stamp:7}],
+  ]);
+  assert.equal(run('ready'),false);
+  await poll();
+  assert.equal(run('ready'),true);
+});
+
+test('A pending goal is not renewed and its old status cannot re-enable a second click', async () => {
+  const {node,requests,replies,poll,go}=dispatch();
+  const fresh=replies.status;
+  await poll();
+  let submit,read;
+  replies.goto=new Promise(resolve=>{submit=resolve});
+  replies.status=new Promise(resolve=>{read=resolve});
+  const pending=go(),beforeAck=poll();
+  assert.deepEqual(requests.at(-1),['status',null]);
+  submit({name:'A',message:'已提交'});
+  await pending;
+  read(fresh);
+  await beforeAck;
+  assert.equal(node('go').disabled,true);
+  replies.status={...fresh,revision:'second'};
+  await poll();
+  assert.deepEqual(requests.at(-1),['status',{page:'original'}]);
+  assert.equal(node('go').disabled,false);
+});
+
+test('A failed stop before map load keeps destinations locked when live status arrives', async () => {
+  const {node,run,requests,replies,poll,stop}=dispatch();
+  run('map=undefined');
+  replies.stop=new TypeError('disconnected');
+  await stop();
+  assert.deepEqual(requests,[['stop',{live:true}]]);
+  run("map={live:true,frame:'office',places:[]}");
+  await poll();
+  assert.deepEqual(requests.at(-1),['status',null]);
+  assert.equal(node('go').disabled,true);
+  assert.equal(node('stop').disabled,false);
+  assert.match(node('stopNote').textContent,/遥控器/);
+});
+
+test('A failed stop stays read-only through recovery and retries until both replies arrive', async () => {
+  const {node,requests,replies,poll,go,stop}=dispatch();
+  const good=replies.stop, status=replies.status;
+  await poll();
+  await go();
+  for(const failure of [new Error('未收到停控回执'),new TypeError('lost response'),
+    {...good,control:false},{...good,mapping:false},{ok:true}]){
+    replies.stop=failure;
+    await stop();
+    const alert=node('stopNote').textContent, detail=node('feedback').textContent;
+    assert.match(alert,/停止未确认/);
+    for(const state of [new Error('offline'),status]){
+      replies.status=state;
+      await poll();
+      await go();
+      assert.deepEqual(requests.at(-1),['status',null]);
+      assert.equal(node('go').disabled,true);
+      assert.equal(node('stop').disabled,false);
+      assert.equal(node('stopNote').textContent,alert);
+      assert.equal(node('feedback').textContent,detail);
+    }
+  }
+  assert.equal(requests.filter(([url])=>url==='goto').length,1);
+  replies.stop=good;
+  await stop();
+  assert.equal(node('go').disabled,true);
+  replies.status={...status,ready:false};
+  await poll();
+  assert.equal(node('go').disabled,true);
+  assert.match(node('stopNote').textContent,/运动许可已关闭/);
+  replies.status=status;
+  await poll();
+  assert.equal(node('go').disabled,false);
+});
+
+test('A delayed goal response and an older poll cannot erase a stop alert', async () => {
+  const {node,requests,replies,poll,go,stop}=dispatch();
+  await poll();
+  let answer,report,complete;
+  const good=replies.status;
+  replies.goto=new Promise(resolve=>{answer=resolve});
+  const goal=go();
+  replies.status=new Promise(resolve=>{report=resolve});
+  const previous=poll();
+  replies.stop=new Promise(resolve=>{complete=resolve});
+  const pending=stop();
+  await stop();
+  replies.status=good;
+  await poll();
+  assert.deepEqual(requests.at(-1),['status',null]);
+  complete({ok:false,control:false,mapping:false});
+  await pending;
+  answer({name:'A',message:'late receipt'});
+  report(good);
+  await Promise.all([goal,previous]);
+  assert.equal(requests.filter(([url])=>url==='stop').length,1);
+  assert.equal(node('go').disabled,true);
+  assert.match(node('stopNote').textContent,/停止未确认/);
+  assert.doesNotMatch(node('feedback').textContent,/late/);
+});
+
+for(const failure of ['rejected','lost response','status lost during submit']){
+  test('Do not renew after a failed goal submission: '+failure,async ()=>{
+    const {node,requests,replies,poll,go,stop}=dispatch();
+    const good=replies.status;
+    await poll();
+    if(failure==='status lost during submit'){
+      let finish;
+      replies.goto=new Promise(resolve=>{finish=resolve});
+      const pending=go();
+      replies.status=new TypeError('connection closed');
+      await poll();
+      finish({message:'late success'});
+      await pending;
+    }else{
+      replies.goto=failure==='rejected'?new Error('拒绝提交'):new TypeError('unknown');
+      await go();
+    }
+    replies.status=good;
+    await poll();
+    await go();
+    assert.deepEqual(requests.at(-1),['status',null]);
+    assert.equal(node('go').disabled,true);
+    assert.match(node('stopNote').textContent,/停止导航/);
+    await stop();
+    assert.deepEqual(requests.at(-1),['stop',{live:true}]);
+  });
+}

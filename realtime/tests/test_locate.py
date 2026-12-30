@@ -57,6 +57,32 @@ def test_capture_preserves_the_original_cdr_even_when_stopped(tmp_path, end):
     assert not (tmp_path / "empty").exists()
 
 
+def test_system_clock_adjustment_does_not_reorder_a_bag(tmp_path, monkeypatch):
+    from rosbags.highlevel import AnyReader
+
+    # A wall-clock step in the middle of recording would otherwise make
+    # timestamp-ordered readers put the next cloud ahead of the older IMU.
+    epoch = 1_700_000_000_000_000_000
+    clocks = SimpleNamespace(wall=epoch, ticks=2_000_000_000)
+    monkeypatch.setattr(locate, "time", SimpleNamespace(
+        time_ns=lambda: clocks.wall, monotonic_ns=lambda: clocks.ticks))
+    rows = [(b"I", encode_imu(10., [0, 0, 0], [0, 0, -1])),
+            (b"C", encode_cloud(10., np.zeros(4, FACTORY_POINT))),
+            (b"I", encode_imu(10.005, [0, 0, 0], [0, 0, -1]))]
+
+    def source():
+        for row, adjustment, dt in zip(rows, (0, -544_000_000, 555_000_000), (0, 2_000_000, 5_000_000)):
+            clocks.wall = epoch + adjustment + dt
+            clocks.ticks = 2_000_000_000 + dt
+            yield row
+
+    path = tmp_path / "adjustment"
+    assert list(locate.capture(source(), path)) == rows
+    with AnyReader([path]) as bag:
+        actual = [(stamp - epoch, raw) for _, stamp, raw in bag.messages()]
+    assert actual == [(0, rows[0][1]), (2_000_000, rows[1][1]), (5_000_000, rows[2][1])]
+
+
 @pytest.fixture
 def reader(site, monkeypatch):
     fake = SimpleNamespace(cfg=site.m.map.cfg)
